@@ -1,0 +1,66 @@
+# 추론 서버(serving/) CI/CD: 이미지 빌드 → 헬스체크 → 추론 확인 → (master push·수동 실행 때) VM 배포
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:   # 수동으로 다시 배포
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 이미지 빌드
+        run: docker build -t ml-serving:ci serving
+
+      - name: 헬스체크
+        run: |
+          docker run -d --name ml -p 8000:8000 ml-serving:ci
+          for i in $(seq 1 30); do
+            curl -fs http://localhost:8000/health && exit 0
+            sleep 1
+          done
+          exit 1
+
+      - name: 추론 확인 (테스트 이미지를 보내 도장 찍힌 사진이 오는지)
+        run: |
+          docker exec ml python -c "from PIL import Image; Image.new('RGB', (320, 240), 'white').save('/tmp/test.jpg')"
+          docker cp ml:/tmp/test.jpg test.jpg
+          result=$(curl -s -o out.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" http://localhost:8000/v1/infer)
+          echo "POST /v1/infer -> $result"
+          test "$result" = "200 image/jpeg"
+
+      - name: 실패 시 서버 로그
+        if: failure()
+        run: docker logs ml || true
+
+  # CI가 통과하면 VM 러너가 빌드 → 컨테이너 교체 → 헬스체크 (PR과 다른 브랜치에서는 배포하지 않음)
+  deploy:
+    needs: build-and-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, vi-ml]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 배포
+        run: |
+          docker build -t vi-ml serving
+          docker rm -f vi-ml 2>/dev/null || true
+          docker run -d --name vi-ml --restart unless-stopped -p 8000:8000 vi-ml
+          docker image prune -f
+
+      - name: 헬스체크
+        run: |
+          for i in $(seq 1 30); do
+            curl -fs http://localhost:8000/health && exit 0
+            sleep 1
+          done
+          docker logs vi-ml
+          exit 1
