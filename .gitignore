@@ -1,0 +1,23 @@
+# 시크릿 / 자격 증명 (.env.sample은 올림)
+.env
+.env.*
+*.env
+!.env.sample
+*.pem
+*.key
+
+# Python 캐시 (cpython)
+__pycache__/
+*.py[cod]
+
+# 가상환경
+.venv/
+venv/
+
+# 에디터 / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+[Dd]esktop.ini
+.claude/settings.local.json
