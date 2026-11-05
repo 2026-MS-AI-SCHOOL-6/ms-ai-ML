@@ -1,0 +1,15 @@
+[
+  {
+    "name": "슬릭펌",
+    "category": "perm",
+    "post_count": 2,
+    "distinct_blogs": 2,
+    "title_mentions": 1,
+    "priority_review": true,
+    "status": "pending_validation",
+    "example_urls": [
+      "https://blog.naver.com/chaerinjubilee/224465575922",
+      "https://blog.naver.com/kyj9102kyj/224465781706"
+    ]
+  }
+]

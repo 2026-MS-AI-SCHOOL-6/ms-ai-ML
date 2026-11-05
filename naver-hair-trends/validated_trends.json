@@ -1,0 +1,17 @@
+{
+  "analysis_date": "2026-11-05",
+  "start_date": "2026-09-10",
+  "end_date": "2026-11-04",
+  "anchor": "레이어드컷",
+  "candidates": [
+    {
+      "name": "슬릭펌",
+      "previous_index": 12.04,
+      "recent_index": 10.69,
+      "growth_pct": -11.2,
+      "relative_to_anchor_pct": 13.99,
+      "trend_signal": "보합",
+      "status": "pending_review"
+    }
+  ]
+}

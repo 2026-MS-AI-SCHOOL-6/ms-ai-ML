@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>네이버 헤어 검색 트렌드</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; color: #192b31; background: #f4f7f6; margin: 0; }
+  main { max-width: 1050px; margin: auto; padding: 28px 16px; }
+  h1, h2 { line-height: 1.2; }
+  section { background: white; padding: 20px; border: 1px solid #d6e2e0; border-radius: 12px; margin: 16px 0; }
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
+  td, th { padding: 8px; border-bottom: 1px solid #d6e2e0; }
+  a { color: #00615a; }
+  summary { cursor: pointer; }
+  .keyword-chart { padding: 8px 0; border-bottom: 1px solid #d6e2e0; }
+  .keyword-chart > summary { font-weight: 600; }
+  svg { width: 100%; height: auto; display: block; }
+  svg text { fill: #354d52; font-size: 16px; }
+  svg line { stroke: #d6e2e0; }
+  svg path { fill: none; stroke: currentColor; stroke-width: 2.5; }
+  svg circle { fill: currentColor; }
+  svg .anchor path { stroke-dasharray: 7 5; }
+  .keyword { color: #00615a; }
+  .anchor { color: #68518d; }
+</style>
+</head>
+<body>
+<main>
+  <h1>네이버 헤어 검색 트렌드</h1>
+  <p><strong>__COVERAGE__</strong></p>
+  <p>차트 표시 기간 __PERIOD__ · 한국 시간</p>
+  <p>최근 28일의 컷·펌과 염색 순위입니다. 스타일 이름을 선택하면 해당 날짜별 차트로 이동합니다.</p>
+  <p>변화율은 직전 28일 대비이며, 상대 관심도는 같은 기간 __ANCHOR__ 평균을 100으로 둔 값입니다.</p>
+  __RANKINGS__
+  <section aria-labelledby="trend">
+    <h2 id="trend">날짜별 추이</h2>
+    <p>검색어를 펼치면 차트를 볼 수 있습니다. <span class="keyword">초록색 실선은 선택한 검색어</span>, <span class="anchor">보라색 점선은 __ANCHOR__</span>입니다.</p>
+    <details>
+      <summary>차트 지수 기준</summary>
+      <p>세로축은 __BASELINE__부터 첫 28일 중 관측된 기준어 평균을 100으로 맞춘 일별 지수입니다. 빈 구간은 API 관측값이 없는 날짜입니다.</p>
+    </details>
+    __CHARTS__
+  </section>
+</main>
+</body>
+</html>

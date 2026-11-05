@@ -1,0 +1,1203 @@
+{
+  "collected_at": "2026-11-05T16:52:49.849413",
+  "posts_collected": 339,
+  "candidate_count": 98,
+  "candidates": [
+    {
+      "name": "단발펌",
+      "category": "perm",
+      "post_count": 5,
+      "distinct_blogs": 5,
+      "title_mentions": 2,
+      "priority_review": true,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/kyj9102kyj/224465781706",
+        "https://blog.naver.com/obthair/224465728758",
+        "https://blog.naver.com/rabongtory0628/224460921466"
+      ]
+    },
+    {
+      "name": "웨이브펌",
+      "category": "perm",
+      "post_count": 4,
+      "distinct_blogs": 4,
+      "title_mentions": 1,
+      "priority_review": true,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/bomvery2018/224465905631",
+        "https://blog.naver.com/nys1927/224465499624",
+        "https://blog.naver.com/sowa0814/224465528392"
+      ]
+    },
+    {
+      "name": "뿌리펌",
+      "category": "perm",
+      "post_count": 3,
+      "distinct_blogs": 3,
+      "title_mentions": 2,
+      "priority_review": true,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/c-e-kim/224463842943",
+        "https://blog.naver.com/jomail83/224466127111",
+        "https://blog.naver.com/trendyglow/224464336660"
+      ]
+    },
+    {
+      "name": "셋팅펌",
+      "category": "perm",
+      "post_count": 2,
+      "distinct_blogs": 2,
+      "title_mentions": 1,
+      "priority_review": true,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/finduk77/224465802190",
+        "https://blog.naver.com/ramang67/224465025609"
+      ]
+    },
+    {
+      "name": "슬릭펌",
+      "category": "perm",
+      "post_count": 2,
+      "distinct_blogs": 2,
+      "title_mentions": 1,
+      "priority_review": true,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/chaerinjubilee/224465575922",
+        "https://blog.naver.com/kyj9102kyj/224465781706"
+      ]
+    },
+    {
+      "name": "로즈펌",
+      "category": "perm",
+      "post_count": 3,
+      "distinct_blogs": 3,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/dmswl7145/224466012635",
+        "https://blog.naver.com/enjoyable_hyerm/224464703111",
+        "https://blog.naver.com/jiiiuu17/224466004177"
+      ]
+    },
+    {
+      "name": "헤어컷",
+      "category": "haircut",
+      "post_count": 3,
+      "distinct_blogs": 3,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/bke322mes/224465817840",
+        "https://blog.naver.com/edr0106/224466042698",
+        "https://blog.naver.com/sunhee8881/224466123654"
+      ]
+    },
+    {
+      "name": "중단발펌",
+      "category": "perm",
+      "post_count": 3,
+      "distinct_blogs": 3,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/jqeen365/224465065822",
+        "https://blog.naver.com/nys1927/224465499624",
+        "https://blog.naver.com/ramang67/224465025609"
+      ]
+    },
+    {
+      "name": "젤리펌",
+      "category": "perm",
+      "post_count": 2,
+      "distinct_blogs": 2,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/chaerinjubilee/224465575922",
+        "https://blog.naver.com/euhair9628882/224466111540"
+      ]
+    },
+    {
+      "name": "볼륨펌",
+      "category": "perm",
+      "post_count": 2,
+      "distinct_blogs": 2,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/junyong505050/224466068388",
+        "https://blog.naver.com/thdtydvk/224465927392"
+      ]
+    },
+    {
+      "name": "서면남자펌",
+      "category": "perm",
+      "post_count": 2,
+      "distinct_blogs": 2,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/jinju100700/224466115050",
+        "https://blog.naver.com/zoe1209/224465837575"
+      ]
+    },
+    {
+      "name": "남악펌",
+      "category": "perm",
+      "post_count": 2,
+      "distinct_blogs": 2,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/daum2222/224461617277",
+        "https://blog.naver.com/superil0603/224461243842"
+      ]
+    },
+    {
+      "name": "투비컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://upbitin.tistory.com/193"
+      ]
+    },
+    {
+      "name": "젤리히피펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/euhair9628882/224466111540"
+      ]
+    },
+    {
+      "name": "블랙핑크",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/gydls0005/224466088945"
+      ]
+    },
+    {
+      "name": "다크초코브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/avahair_choji/224466069544"
+      ]
+    },
+    {
+      "name": "컬러브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/avahair_choji/224466055117"
+      ]
+    },
+    {
+      "name": "세미슬릭컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/high_round_mans_/224466048374"
+      ]
+    },
+    {
+      "name": "신림브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/hana1655/224466021223"
+      ]
+    },
+    {
+      "name": "드롭컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/zoe1209/224465837575"
+      ]
+    },
+    {
+      "name": "푸들컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/sundaylemonade/224464254855"
+      ]
+    },
+    {
+      "name": "대구중단발레이어드펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/ghostcar3722/224464285974"
+      ]
+    },
+    {
+      "name": "민트브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/c-e-kim/224463842943"
+      ]
+    },
+    {
+      "name": "매직펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/beautymebird/224465735604"
+      ]
+    },
+    {
+      "name": "톤다운브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/goldzoo100/224465718882"
+      ]
+    },
+    {
+      "name": "단발레이어드컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/theurbanhair/224465569799"
+      ]
+    },
+    {
+      "name": "퍼플브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/thdud0526/224464883431"
+      ]
+    },
+    {
+      "name": "부천뿌리펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/jomail83/224466127111"
+      ]
+    },
+    {
+      "name": "점장님블랙",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/yeongeopoo/224466122810"
+      ]
+    },
+    {
+      "name": "다크브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/yunsunga07/224466121182"
+      ]
+    },
+    {
+      "name": "플래티넘블론드",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/minsu124/224466116639"
+      ]
+    },
+    {
+      "name": "프렌치브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/haircatto-/224466115766"
+      ]
+    },
+    {
+      "name": "레이어드보브컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/geeran8282/224465869081"
+      ]
+    },
+    {
+      "name": "빅시컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/do__a-/224465656798"
+      ]
+    },
+    {
+      "name": "빈티지펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/verthair/224441590477"
+      ]
+    },
+    {
+      "name": "중단발레이어드펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 1,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/leecxaeexn/224465321466"
+      ]
+    },
+    {
+      "name": "다크초콜릿브라운",
+      "category": "color",
+      "post_count": 4,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/avahair_choji/224466055117",
+        "https://blog.naver.com/avahair_choji/224466062144",
+        "https://blog.naver.com/avahair_choji/224466069544"
+      ]
+    },
+    {
+      "name": "키튼컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/4726765/224466062094"
+      ]
+    },
+    {
+      "name": "스틸컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/4726765/224466062094"
+      ]
+    },
+    {
+      "name": "긴머리히피펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/euhair9628882/224466111540"
+      ]
+    },
+    {
+      "name": "중단발히피펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/euhair9628882/224466111540"
+      ]
+    },
+    {
+      "name": "긴머리레이어드컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/gogogo6421/224466109714"
+      ]
+    },
+    {
+      "name": "전주레이어드컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/gogogo6421/224466109714"
+      ]
+    },
+    {
+      "name": "긴머리허쉬펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/gkwls3358/224466093165"
+      ]
+    },
+    {
+      "name": "롱허쉬펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/gkwls3358/224466093165"
+      ]
+    },
+    {
+      "name": "복구펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/hjh2523075/224466078534"
+      ]
+    },
+    {
+      "name": "페이스라인컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/junyong505050/224466068388"
+      ]
+    },
+    {
+      "name": "곱슬머리펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/hskim1874_/224466037172"
+      ]
+    },
+    {
+      "name": "보더컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/chaeseo112/224466035346"
+      ]
+    },
+    {
+      "name": "디자인컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/safeislife90/224465938013"
+      ]
+    },
+    {
+      "name": "학생컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/safeislife90/224465938013"
+      ]
+    },
+    {
+      "name": "일반컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/safeislife90/224465938013"
+      ]
+    },
+    {
+      "name": "테슬컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/safeislife90/224465938013"
+      ]
+    },
+    {
+      "name": "부산남자펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/zoe1209/224465837575"
+      ]
+    },
+    {
+      "name": "씨컬펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/123jjanggae/224465817796"
+      ]
+    },
+    {
+      "name": "볼륨컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/qw85uz0cge/224465796521"
+      ]
+    },
+    {
+      "name": "헤어스타일에핑크",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/sundaylemonade/224463031166"
+      ]
+    },
+    {
+      "name": "대전여자펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/o_nw_master/224465941826"
+      ]
+    },
+    {
+      "name": "대전남자펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/o_nw_master/224465941826"
+      ]
+    },
+    {
+      "name": "디자인펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/lloydbombds/224465798936"
+      ]
+    },
+    {
+      "name": "허그펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/lloydbombds/224465798936"
+      ]
+    },
+    {
+      "name": "올겨울브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/byhair_leee/224448811797"
+      ]
+    },
+    {
+      "name": "버터블론드",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/hair2210709/224465773982"
+      ]
+    },
+    {
+      "name": "허니블론드",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/hair2210709/224465773982"
+      ]
+    },
+    {
+      "name": "부드러운블론드",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/hair2210709/224465773982"
+      ]
+    },
+    {
+      "name": "코퍼브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/goldzoo100/224465718882"
+      ]
+    },
+    {
+      "name": "긴머리컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/theurbanhair/224465569799"
+      ]
+    },
+    {
+      "name": "중단발컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/theurbanhair/224465569799"
+      ]
+    },
+    {
+      "name": "관저동남자펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/diddmstnr1/224465505685"
+      ]
+    },
+    {
+      "name": "관저동여자펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/diddmstnr1/224465505685"
+      ]
+    },
+    {
+      "name": "앞머리컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/diddmstnr1/224465504634"
+      ]
+    },
+    {
+      "name": "대연동펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/ramang67/224465025609"
+      ]
+    },
+    {
+      "name": "글램펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/wlduddk1220/224464671635"
+      ]
+    },
+    {
+      "name": "딥한브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/wlduddk1220/224464671635"
+      ]
+    },
+    {
+      "name": "중단발빌드펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/id_life/224464637647"
+      ]
+    },
+    {
+      "name": "은은한브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/asdfghjkl_199/224466126968"
+      ]
+    },
+    {
+      "name": "옵시디안블랙",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/keun7975/224466123020"
+      ]
+    },
+    {
+      "name": "고잉그레이",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/jinju100700/224466123235"
+      ]
+    },
+    {
+      "name": "슬릭레이어드컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/younarimee/224466122281"
+      ]
+    },
+    {
+      "name": "용량에그레이",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/yhr2019622/224466120613"
+      ]
+    },
+    {
+      "name": "투톤브라운",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/dayliyum/224466114040"
+      ]
+    },
+    {
+      "name": "서면레이어드펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/jinju100700/224466115050"
+      ]
+    },
+    {
+      "name": "서면단발컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/jinju100700/224466115050"
+      ]
+    },
+    {
+      "name": "서면레이어드컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/jinju100700/224466115050"
+      ]
+    },
+    {
+      "name": "태슬펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/sot4vwow4/224465993773"
+      ]
+    },
+    {
+      "name": "볼륨보브컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/geeran8282/224465869081"
+      ]
+    },
+    {
+      "name": "트렌드펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/lloydbombdh/224465809754"
+      ]
+    },
+    {
+      "name": "긴머리펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/mook9120/224465079576"
+      ]
+    },
+    {
+      "name": "중단발빈티지펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/verthair/224441590477"
+      ]
+    },
+    {
+      "name": "탈색모펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/verthair/224441590477"
+      ]
+    },
+    {
+      "name": "손상모펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/verthair/224441590477"
+      ]
+    },
+    {
+      "name": "정체블랙",
+      "category": "color",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/chuandao7202/224465626198"
+      ]
+    },
+    {
+      "name": "베이비펌",
+      "category": "perm",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/styleandbeauty/224465357598"
+      ]
+    },
+    {
+      "name": "중단발레이어드컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/leecxaeexn/224465321466"
+      ]
+    },
+    {
+      "name": "드랍컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/ymax38/224465773805"
+      ]
+    },
+    {
+      "name": "세미리프컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/ymax38/224465773805"
+      ]
+    },
+    {
+      "name": "슬릭댄디컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/yukinian_back/224465721103"
+      ]
+    },
+    {
+      "name": "오송디자인컷",
+      "category": "haircut",
+      "post_count": 1,
+      "distinct_blogs": 1,
+      "title_mentions": 0,
+      "priority_review": false,
+      "status": "pending_review",
+      "example_urls": [
+        "https://blog.naver.com/rnehf6082/224465707672"
+      ]
+    }
+  ]
+}
