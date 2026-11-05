@@ -21,6 +21,8 @@ Invoke-Item .\trend_data\dashboard.html
 | `trend_data/trends.sqlite3` | 날짜·키워드 조합을 고유 키로 삼는 누적 저장소. |
 | `recommendations.json` | 앱에 전달할 파일. 추천 목록, 누적 트렌드, 급상승 스타일, 신규 검토 후보를 포함합니다. |
 
+저장소에는 위 결과 파일의 스냅샷이 포함되어 있습니다. 처음 내려받은 뒤 실행하면 `trend_data/trends.sqlite3`의 최신 저장일에 이어 수집합니다. 네이버 API 키는 실행 환경에 별도로 설정합니다.
+
 ## 앱 전달용 JSON
 
 - `trend_history.coverage`는 누적 검색어 수(`keyword_count`), 날짜 수(`day_count`), 전체 날짜·검색어 조합 수(`total_rows`), 값이 있는 행 수(`observed_rows`), 빈 행 수(`missing_rows`)를 제공합니다. 관측 행 수는 네이버 검색 횟수와 구분해 표시하세요.

@@ -1,3 +1,7 @@
 naver_key.txt
-/trend_data/
+/trend_data/*
+!/trend_data/trends.sqlite3
+!/trend_data/daily.csv
+!/trend_data/ranking.csv
+!/trend_data/dashboard.html
 /__pycache__/
