@@ -1,5 +1,7 @@
+# API 서버 (모델 없이도 뜨는 부분). 모델 패키지는 requirements-gpu.txt
 fastapi==0.162.0
 uvicorn[standard]==0.54.0
 python-multipart==0.0.33
 python-dotenv==1.2.4
 pillow==13.0.0
+numpy==2.5.4

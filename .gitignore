@@ -3,8 +3,22 @@
 .env.*
 *.env
 !.env.sample
+# serving/local.env: 내 PC 설정 (PORT=8001)
+# serving/server.env: 서버 값의 기록. 실제 값은 GitHub Secret ML_ENV로 넣고 이 파일은 내 PC에만 둔다
+local.env
+server.env
 *.pem
 *.key
+
+# 모델 가중치·임베딩 캐시 (VM의 /opt/vi/models에 두고 Git에는 올리지 않는다)
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.gguf
+models/
+cache/
 
 # Python 캐시 (cpython)
 __pycache__/

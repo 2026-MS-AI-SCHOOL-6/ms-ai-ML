@@ -1,0 +1,900 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MIRO STUDIO · ML 시험</title>
+<!--
+  추론 서버 시험 화면 (GET /test). FE 스튜디오(FE/src/pages/Studio.jsx)와 같은 순서·모양으로 고르고
+  이 서버의 /v1/test/run 으로 바로 보낸다 (BE·DB를 거치지 않음). 결과는 FE 결과 화면처럼 전후 비교 슬라이더로 본다.
+  모양은 FE의 Studio.css · PhotoCropModal.css · BeforeAfterSlider.css 를 옮겨 왔다. 바깥 파일·CDN을 쓰지 않는다 (SSH 터널에서도 열림).
+-->
+<style>
+:root { font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif; color:#292d49; background:#fff; font-synthesis:none; }
+* { box-sizing:border-box; }
+body { margin:0; background:#fafafe; }
+button { font:inherit; color:inherit; cursor:pointer; }
+img { max-width:100%; }
+[hidden] { display:none !important; }
+
+/* ── FE src/styles/Studio.css ── */
+.studio-page { min-height:100vh; padding:34px 0 84px; background:radial-gradient(circle at 8% 4%,rgba(204,208,255,.2),transparent 26%),#fafafe; color:#302e4d; }
+.studio-container { width:min(1120px,calc(100% - 48px)); margin:0 auto; }
+.studio-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:36px; }
+.studio-heading>div { min-width:0; }
+.studio-eyebrow,.studio-step { color:#737bdb; font-size:11px; font-weight:800; letter-spacing:1.7px; }
+.studio-heading h1 { margin:9px 0 0; font-size:clamp(32px,3.2vw,42px); line-height:1.16; letter-spacing:-1.6px; word-break:keep-all; }
+.studio-heading p,.studio-panel-description { margin:0; color:#737992; font-size:14px; line-height:1.7; word-break:keep-all; }
+.studio-heading p { max-width:380px; padding-bottom:3px; }
+.studio-workspace { display:grid; align-items:start; margin-top:22px; }
+.studio-workspace.is-step-1 { --studio-label-title-gap:15px; grid-template-columns:minmax(0,1fr) minmax(300px,.88fr); gap:34px 56px; }
+.studio-workspace.is-step-2 { grid-template-columns:300px minmax(0,1fr); gap:34px 48px; }
+.studio-flow { min-width:0; }
+.studio-workspace.is-step-2 .studio-flow { grid-column:2; }
+.studio-workspace.is-step-2 .studio-preview-panel { grid-column:1; grid-row:2; }
+.studio-flow-steps { display:grid; grid-column:1/-1; grid-template-columns:repeat(2,minmax(0,1fr)); margin:0; padding:0; border-top:1px solid #cfd2df; border-bottom:1px solid #e5e6ee; list-style:none; }
+.studio-flow-steps button { position:relative; display:flex; width:100%; min-height:76px; align-items:center; gap:13px; padding:13px 18px; border:0; background:transparent; color:#777c93; text-align:left; transition:background .18s,color .18s; }
+.studio-flow-steps li+li button { border-left:1px solid #e5e6ee; }
+.studio-flow-steps button::before { position:absolute; top:-1px; right:0; left:0; height:3px; background:transparent; content:""; }
+.studio-flow-steps button:hover:not(:disabled) { background:rgba(241,242,255,.66); }
+.studio-flow-steps button.is-current { color:#343758; }
+.studio-flow-steps button.is-current::before { background:linear-gradient(90deg,#858ee8,#a497ea); }
+.studio-flow-steps button:disabled { opacity:.46; cursor:not-allowed; }
+.studio-flow-step-number { display:grid; width:29px; height:29px; flex:0 0 auto; place-items:center; border:1px solid #d9dbea; border-radius:50%; background:#fff; color:#737bdb; font-size:12px; font-weight:800; }
+.studio-flow-steps .is-current .studio-flow-step-number,.studio-flow-steps .is-done .studio-flow-step-number { border-color:#7b83de; background:#737bdb; color:#fff; }
+.studio-flow-steps button>span:last-child { display:flex; min-width:0; flex-direction:column; gap:3px; }
+.studio-flow-steps strong { font-size:14px; }
+.studio-flow-steps small { overflow:hidden; color:#9094a8; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
+.studio-panel,.studio-preview-panel { min-width:0; border:0; background:transparent; box-shadow:none; }
+.studio-panel { padding:0; }
+.studio-section-heading { display:flex; flex-direction:column; align-items:flex-start; gap:var(--studio-label-title-gap,8px); }
+.studio-photo-step { width:100%; max-width:none; }
+.studio-panel h2 { margin:0 0 8px; font-size:24px; line-height:1.25; letter-spacing:-.7px; }
+.studio-photo-step .studio-photo-preview { width:min(100%,340px); height:auto; margin:18px auto 0; aspect-ratio:4/5; }
+.studio-photo-preview { display:flex; width:100%; aspect-ratio:3/4; align-items:center; justify-content:center; overflow:hidden; border:1px dashed #cfd3e7; border-radius:18px; background:linear-gradient(145deg,#f2f3ff,#e9ebf9); box-shadow:inset 0 1px 0 rgba(255,255,255,.76),0 10px 28px rgba(68,72,140,.06); }
+.studio-photo-preview>img { width:100%; height:100%; object-fit:contain; }
+.studio-photo-empty { max-width:300px; padding:16px 24px; text-align:center; }
+.studio-photo-icon { display:grid; width:48px; height:48px; margin:0 auto 11px; place-items:center; border-radius:50%; background:#dfe2fb; color:#727bda; }
+.studio-photo-icon svg { width:23px; height:23px; }
+.studio-photo-empty strong { font-size:17px; }
+.studio-photo-empty p { margin:7px 0 0; color:#737992; font-size:13px; line-height:1.6; word-break:keep-all; }
+.studio-photo-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; width:min(100%,340px); margin:13px auto 0; }
+.studio-button { position:relative; min-height:48px; padding:12px 16px; overflow:hidden; border-radius:13px; font-size:14px; font-weight:700; transition:transform .18s cubic-bezier(.2,.8,.2,1),box-shadow .18s cubic-bezier(.2,.8,.2,1),filter .18s,background .18s; }
+.studio-button:hover:not(:disabled) { transform:translateY(-1px); }
+.studio-button:active:not(:disabled) { transform:translateY(0) scale(.985); }
+.studio-button:disabled { opacity:.52; cursor:not-allowed; }
+.studio-button-primary { border:1px solid rgba(255,255,255,.38); background:linear-gradient(155deg,#a4aafa,#7f88e7 68%,#6c75d8); color:#fff; box-shadow:inset 0 1px 1px rgba(255,255,255,.52),inset 0 -1px 2px rgba(69,66,155,.12),0 7px 16px rgba(91,98,191,.2); }
+.studio-button-primary:hover:not(:disabled) { filter:brightness(1.035); transform:none; box-shadow:inset 0 1px 1px rgba(255,255,255,.58),inset 0 -1px 2px rgba(69,66,155,.1),0 10px 20px rgba(91,98,191,.24); }
+.studio-button-secondary { border:1px solid #d9dcef; background:linear-gradient(155deg,#fff,#f0f1fc); color:#535d9c; box-shadow:inset 0 1px 1px #fff,0 6px 14px rgba(66,66,125,.09); }
+.studio-camera-error { margin:12px auto 0; max-width:340px; padding:10px 12px; border:1px solid #f0ced5; border-radius:10px; background:#fff7f8; color:#b4475c; font-size:13px; line-height:1.5; }
+.studio-reset,.studio-preview-edit { border:0; background:none; color:#6972b7; font-size:12px; font-weight:650; text-decoration:underline; text-underline-offset:3px; }
+.studio-reset { display:block; margin:12px auto 0; padding:5px 8px; }
+.studio-preview-panel { position:static; padding:0; }
+.studio-workspace.is-step-2 .studio-preview-panel { position:sticky; top:20px; }
+.studio-preview-panel .studio-photo-preview { min-height:0; max-height:none; }
+.studio-preview-edit { display:block; margin:8px auto 0; padding:4px 8px; }
+.studio-guide-panel { align-self:start; padding-left:4px; }
+.studio-photo-checklist h2 { margin:0 0 14px; font-size:23px; letter-spacing:-.5px; }
+.studio-guide-content { display:grid; gap:18px; }
+.studio-guide-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+.studio-guide-card { display:grid; min-width:0; grid-template-columns:32px minmax(0,1fr); gap:9px; align-items:start; padding:11px; border:1px solid #e0e3f4; border-radius:13px; background:linear-gradient(145deg,#fafaff,#f1f2ff); box-shadow:0 5px 14px rgba(76,80,145,.05); }
+.studio-guide-icon { display:grid; width:32px; height:32px; place-items:center; border-radius:10px; background:#e5e8ff; color:#6872cf; }
+.studio-guide-icon svg { width:18px; height:18px; }
+.studio-guide-card strong { display:block; color:#424968; font-size:13px; line-height:1.3; }
+.studio-guide-card p { margin:4px 0 0; color:#727993; font-size:10px; line-height:1.45; word-break:keep-all; }
+.studio-photo-usage-note { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; padding:12px; border:1px solid #dce0f4; border-radius:13px; background:linear-gradient(145deg,#f8f9ff,#eef0ff); }
+.studio-photo-usage-icon { display:grid; width:32px; height:32px; place-items:center; border-radius:10px; background:#dfe3ff; color:#6570ce; }
+.studio-photo-usage-icon svg { width:18px; height:18px; }
+.studio-photo-usage-note strong { color:#454d73; font-size:12px; }
+.studio-photo-usage-note p { margin:4px 0 0; color:#707895; font-size:11px; line-height:1.55; word-break:keep-all; }
+.studio-style-step-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:18px; }
+.studio-style-step-heading h2 { margin-bottom:0; }
+.studio-mobile-photo-strip { display:none; }
+.studio-option-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:24px; border-bottom:1px solid #dfe1e9; }
+.studio-option-tabs>button { position:relative; display:block; min-width:0; min-height:55px; padding:7px 8px 9px; border:0; background:transparent; color:#646a82; text-align:center; }
+.studio-option-tabs>button::after { position:absolute; right:0; bottom:-1px; left:0; height:2px; background:transparent; content:""; }
+.studio-option-tabs>button:hover:not(:disabled):not(.is-active) { background:rgba(242,243,255,.66); }
+.studio-option-tabs>button.is-active { color:#343758; }
+.studio-option-tabs>button.is-active::after { background:#757edb; }
+.studio-option-tabs>button:disabled { color:#7c8195; opacity:.62; cursor:not-allowed; }
+.studio-option-tab-icon { display:none; }
+.studio-option-tabs button>span:last-child { display:flex; min-width:0; flex-direction:column; gap:2px; }
+.studio-option-tabs small { color:inherit; font-size:14px; font-weight:600; line-height:1.25; }
+.studio-option-tabs strong { overflow:hidden; color:#7d8296; font-size:12px; line-height:1.25; text-overflow:ellipsis; white-space:nowrap; }
+.studio-option-tabs .is-done strong { color:#4f556f; }
+.studio-tab-panel { min-height:380px; }
+.studio-tab-heading { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:16px; }
+.studio-tab-heading h3 { margin:0; font-size:18px; letter-spacing:-.3px; }
+.studio-tab-heading span { color:#a0a5ba; font-size:11px; font-weight:700; }
+.studio-length-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; }
+.studio-length-grid button { position:relative; display:block; min-width:0; padding:0; overflow:visible; border:0; border-radius:clamp(12px,1.5vw,18px); background:transparent; color:#3d4262; box-shadow:none; transition:transform .18s,filter .18s; }
+.studio-length-image { display:block; width:100%; height:auto; aspect-ratio:3/4; border:2px solid rgba(192,196,224,.42); border-radius:inherit; object-fit:contain; box-shadow:0 5px 15px rgba(77,81,145,.08); transition:border-color .18s,box-shadow .18s,filter .18s; }
+.studio-length-grid button:hover { transform:translateY(-2px); }
+.studio-length-grid button:hover .studio-length-image { border-color:rgba(153,160,221,.72); box-shadow:0 10px 24px rgba(87,91,165,.16); }
+.studio-length-grid button.selected .studio-length-image { border-color:#747edc; box-shadow:0 0 0 3px rgba(114,124,224,.15),0 10px 24px rgba(87,91,165,.18); }
+.studio-length-grid button.selected::after { position:absolute; top:8px; right:8px; display:grid; width:22px; height:22px; place-items:center; border:2px solid #fff; border-radius:50%; background:#727ce0; color:#fff; box-shadow:0 3px 8px rgba(68,72,140,.25); content:"✓"; font-size:11px; font-weight:800; }
+.studio-search { position:relative; display:flex; gap:8px; margin-bottom:13px; }
+.studio-search svg { position:absolute; top:50%; left:13px; width:16px; height:16px; color:#9aa0bd; transform:translateY(-50%); pointer-events:none; }
+.studio-search input { min-width:0; flex:1; padding:11px 14px 11px 38px; border:1px solid #e2e4ed; border-radius:10px; background:#fff; color:#292d49; font-size:14px; }
+.studio-search input:focus { border-color:#a4aafa; outline:none; box-shadow:0 0 0 3px rgba(114,124,224,.12); }
+.studio-search-clear { padding:0 14px; border:0; border-radius:10px; background:#eef0fb; color:#535d9c; font-size:12px; font-weight:700; }
+.studio-style-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px 11px; max-height:540px; overflow-y:auto; padding:12px 4px 7px; }
+.studio-style-option { position:relative; display:flex; min-width:0; flex-direction:column; padding:0; overflow:visible; border:1px solid #e5e3ef; border-radius:14px; background:#fff; color:#2f2a4a; box-shadow:0 5px 14px rgba(72,67,128,.05); transition:border-color .18s,box-shadow .18s,transform .18s; }
+.studio-style-option:hover:not(:disabled) { transform:translateY(-2px); border-color:#c9c3ee; box-shadow:0 9px 20px rgba(100,91,170,.11); }
+.studio-style-option.selected { border-color:#7d85df; background:#f8f7ff; box-shadow:0 0 0 3px rgba(114,124,224,.11),0 8px 18px rgba(95,91,170,.12); }
+.studio-style-image { width:100%; aspect-ratio:4/5; overflow:hidden; border-radius:13px 13px 0 0; background:linear-gradient(145deg,#eef0ff,#e1e4fa); }
+.studio-style-image img { display:block; width:100%; height:100%; object-fit:cover; object-position:center top; }
+.studio-style-noimage { display:grid; width:100%; height:100%; place-items:center; color:#959bb8; font-size:11px; }
+.studio-style-name { display:flex; min-height:47px; flex-direction:column; align-items:center; justify-content:center; padding:7px 5px 9px; font-size:11px; font-weight:750; line-height:1.35; text-align:center; word-break:keep-all; }
+.studio-style-name span+span { color:#777d99; font-weight:600; }
+.studio-style-badge { position:absolute; z-index:2; top:8px; right:8px; display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:999px; background:rgba(78,84,151,.88); color:#fff; font-size:9px; font-weight:750; box-shadow:0 3px 8px rgba(70,73,130,.2); }
+.studio-style-empty { grid-column:1/-1; margin:0; padding:36px 12px; color:#858baa; font-size:13px; line-height:1.6; text-align:center; }
+.studio-curl-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.studio-curl-grid button { display:flex; min-width:0; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:8px 8px 11px; overflow:hidden; border:1px solid #e2e4ee; border-radius:14px; background:#f8f8fd; color:#3d4262; box-shadow:0 5px 14px rgba(68,72,140,.04); }
+.studio-curl-grid button.selected { border-color:#7f88e6; background:#f3f3ff; box-shadow:0 0 0 3px rgba(114,124,224,.1); }
+.studio-curl-image { display:block; width:100%; aspect-ratio:1; border-radius:10px; object-fit:contain; }
+.studio-curl-grid strong { font-size:14px; }
+.studio-category-image-missing { display:grid; width:100%; min-height:96px; place-items:center; border-radius:10px; background:#eef0fb; color:#8a90aa; font-size:11px; }
+.studio-color-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(52px,1fr)); gap:14px 9px; padding:8px 2px 12px; }
+.studio-color-option { position:relative; display:grid; width:50px; height:50px; min-width:50px; min-height:50px; place-items:center; justify-self:center; padding:0; border:1.5px solid transparent; border-radius:50%; background:#fff; color:#565d7d; box-shadow:0 3px 10px rgba(68,72,140,.1); transition:border-color .18s,background .18s,box-shadow .18s,transform .18s; }
+.studio-color-option:hover:not(:disabled) { transform:translateY(-2px); border-color:#bfc4ef; box-shadow:0 6px 14px rgba(68,72,140,.14); }
+.studio-color-option.selected { border-color:#7f88e6; background:#f2f3ff; box-shadow:0 0 0 3px rgba(114,124,224,.13),0 5px 14px rgba(68,72,140,.13); }
+.studio-color-option:disabled { opacity:.42; cursor:not-allowed; }
+.studio-color-swatch { display:block; width:38px; height:38px; border:2px solid #fff; border-radius:50%; box-shadow:0 0 0 1px #cfd3e4; }
+.studio-color-check { position:absolute; top:-5px; right:-5px; display:grid; width:19px; height:19px; place-items:center; border:2px solid #fff; border-radius:50%; background:#727ce0; color:#fff; font-size:10px; font-weight:800; box-shadow:0 2px 6px rgba(68,72,140,.22); }
+.studio-color-tooltip { position:absolute; z-index:5; bottom:calc(100% + 9px); left:50%; width:max-content; max-width:180px; padding:6px 9px; border-radius:8px; background:#343854; color:#fff; font-size:10px; font-weight:650; line-height:1.35; text-align:center; word-break:keep-all; opacity:0; transform:translate(-50%,4px); transition:opacity .15s,transform .15s; pointer-events:none; }
+.studio-color-tooltip::after { position:absolute; top:100%; left:50%; border:5px solid transparent; border-top-color:#343854; content:""; transform:translateX(-50%); }
+.studio-color-option:hover .studio-color-tooltip,.studio-color-option:focus-visible .studio-color-tooltip { opacity:1; transform:translate(-50%,0); }
+.studio-selected-color { display:flex; align-items:center; gap:11px; margin-top:12px; padding:11px 13px; border:1px solid #e2e5f4; border-radius:12px; background:#f8f8ff; }
+.studio-selected-color-swatch { width:34px; height:34px; flex:0 0 auto; border:2px solid #fff; border-radius:50%; box-shadow:0 0 0 1px #cfd3e4; }
+.studio-selected-color-copy { display:flex; min-width:0; align-items:baseline; gap:7px; flex-wrap:wrap; }
+.studio-selected-color-copy small { width:100%; color:#858baa; font-size:10px; font-weight:700; }
+.studio-selected-color-copy strong { color:#343a5a; font-size:13px; }
+.studio-selected-color-copy>span { color:#858baa; font-size:11px; }
+.studio-summary-list { display:grid; margin:15px 0 0; border-top:1px solid #dfe1e9; }
+.studio-summary-list>div { display:grid; grid-template-columns:78px minmax(0,1fr); gap:8px; min-height:42px; align-items:center; border-bottom:1px solid #e8e9ef; }
+.studio-summary-list dt { color:#888ea7; font-size:11px; font-weight:700; }
+.studio-summary-list dd { display:flex; min-width:0; align-items:center; gap:7px; margin:0; overflow-wrap:anywhere; color:#343a5a; font-size:12px; font-weight:700; }
+.studio-summary-list dd i { width:17px; height:17px; flex:0 0 auto; border-radius:50%; box-shadow:inset 0 0 0 1px rgba(0,0,0,.13); }
+.studio-summary-list dd small { color:#9094a8; font-size:10px; font-weight:600; }
+.studio-generate { display:inline-flex; width:100%; align-items:center; justify-content:center; gap:12px; margin-top:18px; font-size:15px; }
+.studio-generate-help { margin:8px 0 0; color:#8a90aa; font-size:11px; line-height:1.45; text-align:center; }
+.studio-generate-help.is-ready { color:#5d67bd; font-weight:700; }
+.studio-mobile-action { display:none; }
+.studio-catalog-status { margin:0 0 14px; padding:11px 13px; border-radius:10px; background:#f3f4ff; color:#636dbb; font-size:13px; line-height:1.5; }
+.studio-catalog-status.error { background:#fff2f4; color:#b4475c; }
+.studio-option-tabs button:focus-visible,.studio-length-grid button:focus-visible,.studio-style-option:focus-visible,.studio-curl-grid button:focus-visible,.studio-color-option:focus-visible,.studio-button:focus-visible,.studio-flow-steps button:focus-visible,.ml-chip:focus-visible { outline:3px solid rgba(114,124,224,.4); outline-offset:3px; }
+
+/* ── FE src/styles/PhotoCropModal.css (react-image-crop 대신 같은 모양의 정사각형 상자) ── */
+.photo-crop-overlay { position:fixed; inset:0; z-index:2000; display:flex; align-items:center; justify-content:center; padding:20px; background:rgba(22,19,35,.58); backdrop-filter:blur(5px); }
+.photo-crop-modal { --crop-image-max-height:min(50vh,calc(100dvh - 250px)); display:flex; flex-direction:column; width:min(100%,620px); max-height:min(90vh,calc(100dvh - 40px)); overflow:hidden; padding:28px; border-radius:22px; background:#fff; box-shadow:0 20px 60px rgba(30,22,55,.2); }
+.photo-crop-header { display:flex; justify-content:space-between; align-items:center; }
+.photo-crop-header h2 { margin:0; font-size:23px; color:#282335; }
+.photo-crop-close { display:grid; place-items:center; width:38px; height:38px; padding:0; border:1px solid transparent; border-radius:10px; background:transparent; font-size:30px; color:#888; }
+.photo-crop-close:hover { background:#f2f0f7; color:#625c6c; }
+.photo-crop-description { margin:14px 0 22px; font-size:14px; line-height:1.8; color:#777181; }
+.photo-crop-image-area { position:relative; display:flex; flex:1 1 auto; justify-content:center; align-items:center; overflow:hidden; min-height:min(180px,25dvh); padding:12px; border:1px solid rgba(190,181,231,.48); border-radius:14px; background:radial-gradient(circle at 50% 48%,rgba(184,167,244,.2),transparent 62%),linear-gradient(145deg,rgba(255,255,255,.98),rgba(241,237,255,.78)); }
+.crop-stage { position:relative; display:inline-block; overflow:hidden; border-radius:8px; box-shadow:0 10px 26px rgba(50,43,91,.16); touch-action:none; user-select:none; }
+.crop-stage img { display:block; max-width:100%; max-height:var(--crop-image-max-height); }
+.crop-box { position:absolute; border:1px solid rgba(255,255,255,.94); box-shadow:0 0 0 1px rgba(104,110,244,.72),0 0 0 9999px rgba(20,18,40,.45); cursor:move; }
+.crop-handle { position:absolute; right:-7px; bottom:-7px; width:14px; height:14px; border:2px solid #fff; border-radius:3px; background:#747bea; box-shadow:0 1px 5px rgba(52,48,82,.3); cursor:nwse-resize; }
+.photo-crop-actions { display:flex; flex:0 0 auto; justify-content:flex-end; gap:10px; margin-top:24px; }
+.photo-crop-cancel,.photo-crop-apply { min-width:112px; min-height:48px; padding:12px 24px; border-radius:12px; font-size:14px; font-weight:700; }
+.photo-crop-cancel { border:1px solid #e1e4f4; background:linear-gradient(160deg,#fff,#f0f1fc); color:#535d9c; box-shadow:inset 0 1px 1px #fff,0 5px 12px rgba(66,66,125,.09); }
+.photo-crop-apply { border:1px solid #858ce8; background:linear-gradient(155deg,#a4aafa,#727ce0 70%,#646ed1); color:#fff; box-shadow:inset 0 1px 1px rgba(255,255,255,.5),0 7px 16px rgba(91,98,191,.2); }
+
+/* ── FE src/styles/BeforeAfterSlider.css ── */
+.before-after-slider { width:100%; padding:10px 10px 14px; border:1px solid rgba(224,226,244,.9); border-radius:30px; background:#fff; box-shadow:0 24px 55px rgba(73,77,139,.15); }
+.comparison-frame { position:relative; width:100%; aspect-ratio:1/1; overflow:hidden; border-radius:22px; background:#e7e9ff; }
+.comparison-image { display:block; width:100%; height:100%; object-fit:cover; object-position:center; user-select:none; pointer-events:none; }
+.comparison-before { position:absolute; inset:0; overflow:hidden; }
+.comparison-divider { position:absolute; top:0; bottom:0; width:2px; background:#fff; transform:translateX(-50%); pointer-events:none; box-shadow:0 0 6px rgba(41,45,73,.15); }
+.comparison-controls { padding:14px 12px 0; }
+.comparison-control-labels { display:flex; justify-content:space-between; margin-bottom:9px; color:#6972c6; font-size:11px; font-weight:700; letter-spacing:1.5px; }
+.comparison-range { display:block; width:100%; height:6px; margin:0; border-radius:999px; background:#e6e8ff; appearance:none; -webkit-appearance:none; cursor:pointer; accent-color:#727ce0; }
+.comparison-range::-webkit-slider-thumb { width:22px; height:22px; border:4px solid #fff; border-radius:50%; background:#727ce0; box-shadow:0 2px 8px rgba(66,66,125,.2); appearance:none; -webkit-appearance:none; }
+.comparison-range::-moz-range-thumb { width:14px; height:14px; border:4px solid #fff; border-radius:50%; background:#727ce0; box-shadow:0 2px 8px rgba(66,66,125,.2); }
+.comparison-hint { margin:12px 0 2px; color:#7a819f; font-size:12px; font-weight:500; line-height:1.5; text-align:center; }
+.comparison-replay { position:absolute; right:12px; bottom:12px; z-index:2; padding:7px 14px; border:0; border-radius:999px; color:#5963c8; background:rgba(255,255,255,.9); font-size:12px; font-weight:700; box-shadow:0 4px 12px rgba(41,45,73,.15); transition:opacity .2s; }
+.comparison-replay.is-hidden { opacity:0; pointer-events:none; }
+
+/* ── 시험 화면에만 있는 것 ── */
+.ml-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; margin-top:18px; padding:10px 14px; border:1px solid #e2e5f4; border-radius:12px; background:#f6f7ff; color:#4f567a; font-size:12.5px; line-height:1.5; }
+.ml-bar .ml-dot { width:9px; height:9px; flex:0 0 auto; border-radius:50%; background:#c1c5dd; }
+.ml-bar.is-loading .ml-dot { background:#e6b34a; animation:ml-pulse 1.2s ease-in-out infinite; }
+.ml-bar.is-ready .ml-dot { background:#3fae7d; }
+.ml-bar.is-error { border-color:#f0ced5; background:#fff7f8; color:#b4475c; }
+.ml-bar.is-error .ml-dot { background:#d4566e; }
+.ml-bar .ml-text { flex:1 1 300px; min-width:0; overflow-wrap:anywhere; }
+.ml-bar a { color:#5965bd; font-weight:700; text-underline-offset:2px; }
+@keyframes ml-pulse { 50% { opacity:.35; } }
+.ml-advanced { margin-top:14px; padding:10px 12px; border:1px solid #e2e5f4; border-radius:12px; background:#fff; font-size:12px; color:#59607f; }
+.ml-advanced summary { font-weight:700; cursor:pointer; }
+.ml-advanced p { margin:8px 0; line-height:1.5; color:#7a819f; }
+.ml-advanced label { display:grid; gap:4px; margin-top:8px; font-weight:650; }
+.ml-advanced input { max-width:100%; font-size:11px; }
+.ml-result { margin-top:44px; padding-top:30px; border-top:1px solid #dfe1e9; scroll-margin-top:16px; }
+.ml-result-head { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:10px 24px; margin-bottom:20px; }
+.ml-result-head h2 { margin:6px 0 0; font-size:28px; letter-spacing:-1px; }
+.ml-result-head p { margin:0; color:#737992; font-size:13px; line-height:1.6; }
+.ml-result-grid { display:grid; grid-template-columns:minmax(0,520px) minmax(0,1fr); gap:28px 40px; align-items:start; }
+.ml-chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+.ml-chip { min-height:38px; padding:8px 14px; border:1px solid #d9dcef; border-radius:999px; background:linear-gradient(155deg,#fff,#f0f1fc); color:#535d9c; font-size:12.5px; font-weight:700; }
+.ml-chip.is-on { border-color:#7f88e6; background:#727ce0; color:#fff; box-shadow:0 6px 14px rgba(91,98,191,.22); }
+.ml-chip small { font-weight:600; opacity:.8; }
+.ml-mode-help { margin:10px 2px 0; color:#6d7493; font-size:12.5px; line-height:1.6; word-break:keep-all; }
+.ml-side h3 { margin:0 0 4px; font-size:15px; }
+.ml-notes { margin:14px 0 0; padding:12px 14px 12px 28px; border:1px solid #f1e2c8; border-radius:12px; background:#fffaf2; color:#8a5a12; font-size:12px; line-height:1.6; }
+.ml-prompt { margin:12px 0 0; color:#8a90aa; font-size:11.5px; line-height:1.5; overflow-wrap:anywhere; }
+.ml-details { margin-top:28px; }
+.ml-details summary { color:#4f567a; font-size:14px; font-weight:750; cursor:pointer; }
+.ml-detail-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-top:14px; }
+.ml-detail-grid figure { margin:0; }
+.ml-detail-grid figure.wide { grid-column:1/-1; }
+.ml-detail-grid img { display:block; width:100%; border-radius:12px; background:#eef0fb; box-shadow:0 6px 16px rgba(68,72,140,.08); }
+.ml-detail-grid figcaption { margin-top:6px; color:#6d7493; font-size:12px; line-height:1.45; }
+.ml-loading { display:grid; justify-items:center; gap:10px; padding:42px 16px; border:1px solid #e2e5f4; border-radius:22px; background:#fff; text-align:center; }
+.ml-loading h2 { margin:4px 0 0; font-size:22px; letter-spacing:-.5px; }
+.ml-loading p { margin:0; color:#737992; font-size:13px; line-height:1.6; }
+.ml-spinner { width:42px; height:42px; border:4px solid #e6e8ff; border-top-color:#727ce0; border-radius:50%; animation:ml-spin .9s linear infinite; }
+@keyframes ml-spin { to { transform:rotate(360deg); } }
+.ml-fail { padding:22px; border:1px solid #f0ced5; border-radius:18px; background:#fff7f8; }
+.ml-fail h2 { margin:0 0 6px; color:#a3374d; font-size:20px; }
+.ml-fail p { margin:0; color:#8d4757; font-size:13px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
+
+@media (max-width:960px) {
+  .studio-workspace.is-step-1 { grid-template-columns:minmax(0,1fr); gap:24px; }
+  .studio-workspace.is-step-2 { grid-template-columns:240px minmax(0,1fr); gap:28px; }
+  .studio-style-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .studio-length-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .ml-result-grid { grid-template-columns:minmax(0,1fr); }
+  .ml-detail-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:760px) {
+  .studio-page { padding:22px 0 calc(108px + env(safe-area-inset-bottom,0px)); }
+  .studio-container { width:calc(100% - 28px); }
+  .studio-heading { display:block; }
+  .studio-heading h1 { margin-top:7px; font-size:27px; letter-spacing:-1px; }
+  .studio-heading p { max-width:none; margin-top:9px; font-size:13px; }
+  .studio-workspace,.studio-workspace.is-step-1,.studio-workspace.is-step-2 { grid-template-columns:1fr; gap:18px; }
+  .studio-workspace.is-step-2 .studio-flow { grid-column:1; grid-row:2; }
+  .studio-flow-steps { grid-column:1; grid-row:1; }
+  .studio-preview-panel { display:none; }
+  .studio-preview-panel.studio-guide-panel { display:block; grid-column:1; grid-row:3; padding:16px; border:1px solid #e3e5ef; border-radius:17px; background:#fff; }
+  .studio-mobile-photo-strip { display:flex; align-items:center; gap:10px; margin-bottom:12px; padding:8px; border:1px solid #e2e5f4; border-radius:14px; background:#f9f9ff; }
+  .studio-mobile-photo-strip img { width:45px; height:60px; flex:0 0 auto; border-radius:11px; object-fit:contain; }
+  .studio-mobile-photo-strip>span { display:flex; min-width:0; flex:1; flex-direction:column; gap:2px; }
+  .studio-mobile-photo-strip small { color:#858baa; font-size:11px; }
+  .studio-mobile-photo-strip button { min-height:40px; padding:7px 11px; border:1px solid #dfe2f2; border-radius:10px; background:#fff; color:#5963ad; font-size:12px; font-weight:700; }
+  .studio-style-grid { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px 8px; max-height:none; overflow:visible; }
+  .studio-curl-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .studio-color-grid { grid-template-columns:repeat(5,minmax(42px,1fr)); }
+  .studio-color-tooltip { display:none; }
+  .studio-mobile-action { position:fixed; z-index:50; right:0; bottom:0; left:0; display:flex; align-items:center; gap:10px; padding:9px 14px calc(9px + env(safe-area-inset-bottom,0px)); border-top:1px solid #e1e4f2; border-radius:17px 17px 0 0; background:rgba(255,255,255,.95); box-shadow:0 -8px 24px rgba(68,72,140,.1); backdrop-filter:blur(12px); }
+  .studio-mobile-action>div { display:flex; min-width:0; flex:1; flex-direction:column; gap:2px; }
+  .studio-mobile-action strong,.studio-mobile-action span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .studio-mobile-action strong { font-size:12px; }
+  .studio-mobile-action span { color:#858baa; font-size:10px; }
+  .studio-mobile-action .studio-generate { width:auto; min-height:46px; flex:0 0 auto; margin:0; padding:10px 14px; font-size:13px; white-space:nowrap; }
+  .ml-detail-grid { grid-template-columns:minmax(0,1fr); }
+  .photo-crop-modal { padding:20px; }
+  .photo-crop-actions { flex-direction:column-reverse; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .studio-button,.studio-flow-steps button,.studio-length-grid button,.studio-length-image,.studio-style-option,.studio-color-option { transition:none; }
+  .ml-spinner,.ml-bar.is-loading .ml-dot { animation:none; }
+}
+</style>
+</head>
+<body>
+<main class="studio-page">
+  <div class="studio-container">
+    <header class="studio-heading">
+      <div>
+        <span class="studio-eyebrow">MIRO STUDIO · ML 시험</span>
+        <h1>두 단계로 스타일 만들기</h1>
+      </div>
+      <p>FE 스튜디오와 같은 순서로 고르면 이 추론 서버로 바로 보내 결과를 보여 줘요. BE·DB를 거치지 않고, 결과는 저장되지 않아요.</p>
+    </header>
+    <div class="ml-bar is-loading" id="mlBar" role="status"><span class="ml-dot" aria-hidden="true"></span><span class="ml-text">추론 서버 상태를 확인하고 있어요...</span></div>
+
+    <div class="studio-workspace is-step-1" id="workspace">
+      <ol class="studio-flow-steps" id="flowSteps" aria-label="진행 단계"></ol>
+      <section class="studio-flow" id="flow" aria-label="스타일 선택 과정"></section>
+      <aside class="studio-preview-panel studio-guide-panel" id="aside" aria-label="사진 미리보기와 선택 요약">
+        <div id="guide" class="studio-photo-checklist">
+          <div class="studio-section-heading">
+            <span class="studio-step">PHOTO GUIDE</span>
+            <h2>좋은 결과를 위한 사진</h2>
+          </div>
+          <div class="studio-guide-content">
+            <div class="studio-guide-grid">
+              <article class="studio-guide-card"><span class="studio-guide-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/><path d="M7.5 18a4.5 4.5 0 0 1 9 0"/></svg></span><div><strong>정면 촬영</strong><p>카메라를 똑바로 바라봐 주세요.</p></div></article>
+              <article class="studio-guide-card"><span class="studio-guide-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.41M17.66 6.34l1.41-1.41"/></svg></span><div><strong>밝은 조명</strong><p>얼굴에 그림자가 지지 않도록.</p></div></article>
+              <article class="studio-guide-card"><span class="studio-guide-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></svg></span><div><strong>한 사람만</strong><p>혼자 나온 사진을 준비해 주세요.</p></div></article>
+              <article class="studio-guide-card"><span class="studio-guide-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg></span><div><strong>머리 전체</strong><p>머리 전체가 보이도록 촬영해 주세요.</p></div></article>
+            </div>
+            <div class="studio-photo-usage-note">
+              <span class="studio-photo-usage-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 19 6v5.4c0 4.4-2.7 7.6-7 9.1-4.3-1.5-7-4.7-7-9.1V6l7-2.5Z"/><path d="m9 12 2 2 4-4"/></svg></span>
+              <div>
+                <strong>시험 화면 안내</strong>
+                <p>FE처럼 정사각형으로 잘라 512×512 JPEG로 보내요. 고를 수 있는 기장·스타일·컬·컬러는 BE DB 카탈로그(data/prompts.json)에 있는 조합만 나와요.</p>
+                <p>스타일 카드는 HairFastGAN이 모양 참고로 쓰는 그림 그대로예요 (FE 카드와 같은 파일).</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="summary" hidden>
+          <div id="summaryMain"></div>
+          <details class="ml-advanced">
+            <summary>고급: 참고 사진 직접 올리기 (HairFastGAN)</summary>
+            <p>비우면 스타일 카드(모양)와 그 카드를 고른 컬러로 칠한 것(색)을 써요.</p>
+            <label>모양 참고 사진 <input type="file" id="shapeRef" accept="image/*"></label>
+            <label>색 참고 사진 <input type="file" id="colorRef" accept="image/*"></label>
+          </details>
+        </div>
+      </aside>
+    </div>
+
+    <section class="ml-result" id="result" aria-live="polite" hidden></section>
+  </div>
+</main>
+
+<div class="studio-mobile-action" id="mobileAction" hidden></div>
+<input type="file" id="fileInput" accept="image/*" hidden>
+
+<div class="photo-crop-overlay" id="crop" role="presentation" hidden>
+  <div class="photo-crop-modal" role="dialog" aria-modal="true" aria-labelledby="crop-title">
+    <div class="photo-crop-header">
+      <h2 id="crop-title">사진 자르기</h2>
+      <button type="button" class="photo-crop-close" data-act="crop-cancel" aria-label="닫기">×</button>
+    </div>
+    <p class="photo-crop-description">얼굴과 머리카락이 모두 보이도록 사진 영역을 조절해 주세요.</p>
+    <div class="photo-crop-image-area">
+      <div class="crop-stage" id="cropStage">
+        <img id="cropImg" alt="자를 사진" draggable="false">
+        <div class="crop-box" id="cropBox"><span class="crop-handle" id="cropHandle"></span></div>
+      </div>
+    </div>
+    <div class="photo-crop-actions">
+      <button type="button" class="photo-crop-cancel" data-act="crop-cancel">취소</button>
+      <button type="button" class="photo-crop-apply" data-act="crop-apply">적용하기</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// FE Studio.jsx와 같은 흐름: 사진 → 기장 → 헤어스타일(그 기장에 있는 것) → 컬(그 스타일·기장에 있는 것) → 컬러
+const S = {
+  cat: null, engine: null, catError: "",
+  step: 1, tab: "length", length: "", style: "", curl: "", color: "", query: "",
+  photo: null, photoUrl: "", photoError: "",
+  busy: false, startedAt: 0, timer: 0,
+  result: null, picked: null, view: "", error: "",
+};
+const MODE_HELP = {
+  face: "생성한 정사각형을 통째로 쓰고, 원본과 생성본 모두 얼굴인 곳만 원본 픽셀을 써요. 머리 경계를 경계 모델(SegFormer)이 아니라 HairFastGAN이 정해서 경계를 놓쳐도 머리가 잘리거나 남지 않아요.",
+  hair: "경계 모델이 찾은 옛 머리와 새 머리만 붙이고 얼굴·배경은 원본을 써요. 경계 모델이 머리를 놓치면 그 부분이 잘리거나 옛 머리가 남아요.",
+  full: "생성한 정사각형 전체를 써요. 얼굴도 생성본이라 슬라이더를 밀면 얼굴이 조금 달라져 보여요.",
+};
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const find = (list, id) => (list || []).find((x) => x.id === id);
+
+// ---------------------------------------------------------------- 목록과 가능한 조합
+function stylesFor(length) {
+  const ids = new Set(S.cat.shapes.filter((s) => s.length === length).map((s) => s.style));
+  return S.cat.styles.filter((s) => ids.has(s.id));
+}
+function curlsFor(style, length) {
+  const ids = new Set(S.cat.shapes.filter((s) => s.style === style && s.length === length).map((s) => s.curl));
+  return S.cat.curls.filter((c) => ids.has(c.id));
+}
+function sel() {
+  const c = S.cat || {};
+  const length = find(c.lengths, S.length);
+  const style = length && stylesFor(S.length).some((s) => s.id === S.style) ? find(c.styles, S.style) : undefined;
+  const curl = style && curlsFor(S.style, S.length).some((x) => x.id === S.curl) ? find(c.curls, S.curl) : undefined;
+  return { length, style, curl, color: find(c.colors, S.color) };
+}
+const engineReady = () => S.engine?.state === "ready";
+const selectionReady = () => { const s = sel(); return Boolean(S.photo && s.length && s.style && s.curl && s.color); };
+const canGenerate = () => selectionReady() && engineReady() && !S.busy;
+function missing() {
+  const s = sel();
+  return [!S.photo && "사진", !s.length && "기장", !s.style && "헤어스타일", !s.curl && "컬", !s.color && "컬러"].filter(Boolean);
+}
+
+// ---------------------------------------------------------------- 그리기
+function renderAll() { renderSteps(); renderFlow(); renderAside(); renderMobile(); renderResult(); }
+
+function renderBar() {
+  const e = S.engine || {};
+  let cls = "is-loading", text;
+  if (S.catError) { cls = "is-error"; text = `고를 목록을 불러오지 못했어요: ${S.catError}`; }
+  else if (!S.cat) text = "추론 서버 상태를 확인하고 있어요...";
+  else if (e.state === "ready") { cls = "is-ready"; text = `추론 서버 준비 완료 · ${e.models}${e.paste ? ` · 합성: ${e.pastes?.[e.paste] || e.paste} (HAIRFAST_PASTE)` : ""}`; }
+  else if (e.state === "error") { cls = "is-error"; text = `모델을 불러오지 못했어요: ${e.error}`; }
+  else text = `모델을 불러오는 중이에요 (${e.stage || "시작 전"}). 준비되면 시작 버튼이 켜져요. 고르기는 지금 해도 돼요.`;
+  const bar = $("mlBar");
+  bar.className = `ml-bar ${cls}`;
+  bar.innerHTML = `<span class="ml-dot" aria-hidden="true"></span><span class="ml-text">${esc(text)}</span>
+    <span><a href="/docs">Swagger</a> · <a href="/health" target="_blank" rel="noopener">/health</a></span>`;
+}
+
+function renderSteps() {
+  $("workspace").className = `studio-workspace is-step-${S.step}`;
+  $("flowSteps").innerHTML = `
+    <li><button type="button" data-act="step" data-step="1" class="${S.step === 1 ? "is-current" : ""} ${S.photo ? "is-done" : ""}" ${S.step === 1 ? 'aria-current="step"' : ""}>
+      <span class="studio-flow-step-number">${S.photo && S.step !== 1 ? "✓" : "1"}</span>
+      <span><strong>사진 선택</strong><small>${S.photo ? "사진 등록 완료" : "정면 사진을 준비해 주세요"}</small></span></button></li>
+    <li><button type="button" data-act="step" data-step="2" class="${S.step === 2 ? "is-current" : ""}" ${S.photo ? "" : "disabled"} ${S.step === 2 ? 'aria-current="step"' : ""}>
+      <span class="studio-flow-step-number">2</span>
+      <span><strong>스타일 만들기</strong><small>기장 · 헤어스타일 · 컬 · 컬러</small></span></button></li>`;
+}
+
+function photoPreview() {
+  if (S.photoUrl) return `<div class="studio-photo-preview has-photo"><img src="${S.photoUrl}" alt="등록한 얼굴 사진"></div>`;
+  return `<div class="studio-photo-preview is-empty"><div class="studio-photo-empty">
+    <div class="studio-photo-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg></div>
+    <strong>사진을 선택해 주세요</strong><p>얼굴과 머리 전체가 잘 보이는 정면 사진을 준비해 주세요.</p></div></div>`;
+}
+
+function renderFlow() {
+  const el = $("flow");
+  if (S.step === 1) {
+    el.innerHTML = `<section class="studio-panel studio-photo-step">
+      <div class="studio-section-heading"><span class="studio-step">STEP 1 / 2</span><h2>사진을 등록해 주세요</h2></div>
+      <p class="studio-panel-description">사진 선택이 끝나면 스타일 만들기로 이어집니다.</p>
+      ${photoPreview()}
+      ${S.photoError ? `<p role="alert" class="studio-camera-error">${esc(S.photoError)}</p>` : ""}
+      <div class="studio-photo-actions">
+        <button type="button" class="studio-button studio-button-primary" data-act="pick">${S.photo ? "다른 사진 선택" : "사진 선택"}</button>
+        <button type="button" class="studio-button studio-button-secondary" data-act="step" data-step="2" ${S.photo ? "" : "disabled"}>스타일 만들기</button>
+      </div>
+      ${S.photo ? `<button type="button" class="studio-reset" data-act="remove-photo">사진 삭제</button>` : ""}
+    </section>`;
+    return;
+  }
+  el.innerHTML = `<section class="studio-panel studio-style-step">
+    <div class="studio-style-step-heading"><div><span class="studio-step">STEP 2 / 2</span><h2>스타일 만들기</h2></div></div>
+    <div class="studio-mobile-photo-strip"><img src="${S.photoUrl}" alt="등록한 사진 미리보기"><span><strong>내 사진</strong><small>사진 등록 완료</small></span><button type="button" data-act="step" data-step="1">수정</button></div>
+    <div class="studio-option-tabs" role="tablist" aria-label="스타일 선택 항목" id="tabs"></div>
+    <div class="studio-tab-panel" role="tabpanel" id="panel"></div>
+  </section>`;
+  renderTabs();
+  renderPanel();
+}
+
+const TABS = [{ id: "length", label: "기장" }, { id: "style", label: "헤어스타일" }, { id: "curl", label: "컬" }, { id: "color", label: "컬러" }];
+function tabValue(id, s) {
+  if (id === "length") return s.length?.label || "선택 전";
+  if (id === "style") return s.style?.name || "선택 전";
+  if (id === "curl") return s.curl?.label || (s.style ? "선택 전" : "스타일 선택 후");
+  return s.color?.name || "선택 전";
+}
+function renderTabs() {
+  if (!$("tabs")) return;
+  const s = sel();
+  $("tabs").innerHTML = TABS.map((t, i) => {
+    const locked = !S.cat || (t.id === "style" && !s.length) || (t.id === "curl" && !s.style) || (t.id === "color" && !s.curl);
+    return `<button type="button" role="tab" data-act="tab" data-tab="${t.id}" class="${S.tab === t.id ? "is-active" : ""} ${s[t.id] ? "is-done" : ""}" aria-selected="${S.tab === t.id}" ${locked ? "disabled" : ""}>
+      <span class="studio-option-tab-icon">${i + 1}</span><span><small>${t.label}</small><strong>${esc(tabValue(t.id, s))}</strong></span></button>`;
+  }).join("");
+}
+
+function renderPanel() {
+  const el = $("panel");
+  if (!el) return;
+  if (!S.cat) {
+    el.innerHTML = S.catError ? `<p class="studio-catalog-status error" role="alert">${esc(S.catError)}</p>`
+      : `<p class="studio-catalog-status" role="status">스타일 정보를 불러오고 있어요...</p>`;
+    return;
+  }
+  const s = sel();
+  if (S.tab === "length") {
+    el.innerHTML = `<div class="studio-tab-heading"><h3>어느 정도 길이를 원하세요?</h3><span>1 / 4</span></div>
+      <div class="studio-length-grid">${S.cat.lengths.map((l) => `
+        <button type="button" data-act="length" data-id="${esc(l.id)}" class="${S.length === l.id ? "selected" : ""}" aria-pressed="${S.length === l.id}" aria-label="${esc(l.label)} 기장 선택" title="${esc(l.label)} · ${esc(l.modelTag)} · 스타일 ${stylesFor(l.id).length}개">
+          ${l.image ? `<img class="studio-length-image" src="${esc(l.image)}" alt="${esc(l.label)} 기장 예시">` : `<span class="studio-category-image-missing">이미지 없음</span>`}
+        </button>`).join("")}</div>`;
+  } else if (S.tab === "style") {
+    el.innerHTML = `<div class="studio-tab-heading"><h3>어떤 스타일로 바꿔 볼까요?</h3><span>2 / 4</span></div>
+      <div class="studio-search">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="M14 14l4 4"/></svg>
+        <input type="search" id="search" value="${esc(S.query)}" placeholder="스타일 검색" aria-label="스타일 검색" autocomplete="off">
+        <button type="button" class="studio-search-clear" data-act="clear-search" ${S.query ? "" : "hidden"}>지우기</button>
+      </div>
+      <div class="studio-style-grid" id="styleGrid"></div>`;
+    renderStyleGrid();
+  } else if (S.tab === "curl") {
+    const curls = s.style ? curlsFor(S.style, S.length) : [];
+    el.innerHTML = `<div class="studio-tab-heading"><h3>어떤 컬을 더할까요?</h3><span>3 / 4</span></div>
+      ${curls.length ? "" : `<p class="studio-style-empty">이 조합에서 선택할 수 있는 컬이 없어요.</p>`}
+      <div class="studio-curl-grid">${curls.map((c) => `
+        <button type="button" data-act="curl" data-id="${esc(c.id)}" class="${S.curl === c.id ? "selected" : ""}" aria-pressed="${S.curl === c.id}" title="${esc(c.modelTag)}">
+          ${c.image ? `<img class="studio-curl-image" src="${esc(c.image)}" alt="${esc(c.label)} 질감 예시">` : `<span class="studio-category-image-missing">이미지 없음</span>`}
+          <strong>${esc(c.label)}</strong>
+        </button>`).join("")}</div>`;
+  } else {
+    el.innerHTML = `<div class="studio-tab-heading"><h3>어떤 컬러가 좋을까요?</h3><span>4 / 4</span></div>
+      <div class="studio-color-grid">${S.cat.colors.map((c) => { const on = S.color === c.id; return `
+        <button type="button" class="studio-color-option ${on ? "selected" : ""}" data-act="color" data-id="${esc(c.id)}" aria-label="${esc(c.name)}${on ? ", 선택됨" : ""}" aria-pressed="${on}" title="${esc(c.name)}" ${c.hexCode ? "" : "disabled"}>
+          <span class="studio-color-swatch" style="background-color:${esc(c.hexCode || "#D9DCEB")}"></span>
+          ${on ? `<span class="studio-color-check" aria-hidden="true">✓</span>` : ""}
+          <span class="studio-color-tooltip" role="tooltip">${esc(c.name)}</span>
+        </button>`; }).join("")}</div>
+      ${s.color ? `<div class="studio-selected-color" role="status" aria-live="polite">
+        <span class="studio-selected-color-swatch" style="background-color:${esc(s.color.hexCode)}" aria-hidden="true"></span>
+        <span class="studio-selected-color-copy"><small>선택한 컬러</small><strong>${esc(s.color.name)}</strong><span>${esc(s.color.hexCode)} · ${esc(s.color.modelTag)}</span></span>
+      </div>` : ""}`;
+  }
+}
+
+function renderStyleGrid() {
+  const grid = $("styleGrid");
+  if (!grid) return;
+  const q = S.query.trim().toLowerCase();
+  const lengthLabel = find(S.cat.lengths, S.length)?.label || "";
+  const list = stylesFor(S.length).filter((st) => !q || [st.name, st.id, st.modelTag].some((v) => v.toLowerCase().includes(q)));
+  grid.innerHTML = list.length ? list.map((st) => { const on = S.style === st.id; return `
+    <button type="button" class="studio-style-option ${on ? "selected" : ""}" data-act="style" data-id="${esc(st.id)}" aria-pressed="${on}" title="${esc(st.id)} · ${esc(st.modelTag)}">
+      <div class="studio-style-image">${st.card ? `<img src="${esc(st.card)}" alt="${esc(st.name)} (${esc(lengthLabel)}) 헤어스타일 예시" loading="lazy" draggable="false">` : `<span class="studio-style-noimage">이미지 준비 중</span>`}</div>
+      ${on ? `<span class="studio-style-badge check-only"><span aria-hidden="true">✓</span></span>` : ""}
+      <div class="studio-style-name"><span>${esc(st.name)}</span><span>(${esc(lengthLabel)})</span></div>
+    </button>`; }).join("")
+    : `<p class="studio-style-empty">${q ? `‘${esc(S.query)}’에 맞는 스타일이 없어요.` : "이 기장에서 선택할 수 있는 스타일이 없어요."}</p>`;
+}
+
+function helpText() {
+  if (S.busy) return "추론 서버가 그리고 있어요 (CPU는 한 장에 15초 안팎)";
+  if (!selectionReady()) return `남은 선택 · ${missing().join(", ")}`;
+  if (!engineReady()) return S.engine?.state === "error" ? "모델을 불러오지 못해 시작할 수 없어요 (위 상태 줄 참고)" : "모델이 준비되면 시작할 수 있어요";
+  return "모든 선택을 마쳤어요";
+}
+const elapsedText = () => `${((performance.now() - S.startedAt) / 1000).toFixed(0)}초`;
+function generateLabel(short) {
+  if (S.busy) return `${short ? "생성 중..." : "AI 이미지 생성 중..."} <span class="ml-elapsed">${elapsedText()}</span>`;
+  return short ? "시뮬레이션 시작" : `AI 시뮬레이션 시작<span aria-hidden="true">→</span>`;
+}
+
+function renderAside() {
+  const aside = $("aside");
+  const step2 = S.step === 2;
+  aside.classList.toggle("studio-guide-panel", !step2);
+  $("guide").hidden = step2;
+  $("summary").hidden = !step2;
+  if (!step2) return;
+  const s = sel();
+  $("summaryMain").innerHTML = `${photoPreview()}
+    <button type="button" class="studio-preview-edit" data-act="step" data-step="1">사진 수정</button>
+    <dl class="studio-summary-list">
+      <div><dt>기장</dt><dd>${esc(s.length?.label || "미선택")}${s.length ? ` <small>${esc(s.length.modelTag)}</small>` : ""}</dd></div>
+      <div><dt>헤어스타일</dt><dd>${esc(s.style?.name || "미선택")}${s.style ? ` <small>${esc(s.style.id)} · ${esc(s.style.modelTag)}</small>` : ""}</dd></div>
+      <div><dt>컬</dt><dd>${esc(s.curl?.label || "미선택")}${s.curl ? ` <small>${esc(s.curl.modelTag)}</small>` : ""}</dd></div>
+      <div><dt>컬러</dt><dd>${s.color ? `<i style="background:${esc(s.color.hexCode)}"></i>` : ""}${esc(s.color?.name || "미선택")}${s.color ? ` <small>${esc(s.color.modelTag)}</small>` : ""}</dd></div>
+    </dl>
+    <button type="button" class="studio-button studio-button-primary studio-generate studio-desktop-generate" data-act="generate" ${canGenerate() ? "" : "disabled"}>${generateLabel(false)}</button>
+    <p class="studio-generate-help ${selectionReady() && engineReady() && !S.busy ? "is-ready" : ""}">${esc(helpText())}</p>`;
+}
+
+function renderMobile() {
+  const bar = $("mobileAction");
+  bar.hidden = S.step !== 2;
+  if (S.step !== 2) return;
+  const s = sel();
+  bar.innerHTML = `<div><strong>${esc(s.style?.name || "스타일 선택 전")}</strong><span>${esc(selectionReady()
+      ? `${s.length.label} · ${s.curl.label} · ${s.color.name}` : `남은 선택 · ${missing().join(", ")}`)}</span></div>
+    <button type="button" class="studio-button studio-button-primary studio-generate" data-act="generate" ${canGenerate() ? "" : "disabled"}>${generateLabel(true)}</button>`;
+}
+
+// ---------------------------------------------------------------- 결과 (FE 결과 화면의 전후 비교 슬라이더)
+function afterImage() {
+  const im = S.result.images;
+  return (S.view && im.variants[S.view]) || im.result;
+}
+function renderResult() {
+  const el = $("result");
+  if (S.busy) {
+    el.hidden = false;
+    el.innerHTML = `<div class="ml-loading" role="status"><div class="ml-spinner" aria-hidden="true"></div>
+      <span class="studio-step">AI 이미지 생성 중 · <span class="ml-elapsed">${elapsedText()}</span></span>
+      <h2>새로운 스타일을 준비하고 있어요</h2>
+      <p>선택한 헤어스타일과 컬러를 이미지에 적용하고 있어요. CPU에서는 한 장에 15초 안팎, T4 GPU에서는 몇 초 걸려요.</p></div>`;
+    return;
+  }
+  if (S.error) {
+    el.hidden = false;
+    el.innerHTML = `<div class="ml-fail" role="alert"><span class="studio-step">작업을 완료하지 못했어요</span>
+      <h2>스타일을 완성하지 못했어요</h2><p>${esc(S.error)}</p></div>`;
+    return;
+  }
+  if (!S.result) { el.hidden = true; el.innerHTML = ""; return; }
+
+  const r = S.result, p = S.picked, im = r.images;
+  const pastes = S.engine?.pastes || {};
+  const keys = ["face", "hair", "full"].filter((k) => im.variants[k]);
+  const chips = keys.length > 1 ? `<div class="ml-chips" role="group" aria-label="합성 방식">${keys.map((k) => `
+      <button type="button" class="ml-chip ${S.view === k ? "is-on" : ""}" data-act="view" data-key="${k}" aria-pressed="${S.view === k}">
+        ${esc(pastes[k] || k)}${k === r.paste ? ` <small>· 서버 설정</small>` : ""}</button>`).join("")}</div>
+      <p class="ml-mode-help" id="modeHelp">${esc(MODE_HELP[S.view] || "")}</p>` : "";
+  const secs = (r.elapsed_ms / 1000).toFixed(1);
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="ml-result-head">
+      <div><span class="studio-step">RESULT</span><h2>새로운 스타일이 완성됐어요</h2></div>
+      <p>${esc(p.length)} · ${esc(p.style)} · ${esc(p.curl)} · ${esc(p.color)}<br>${secs}초 (경계 ${r.seg_ms}ms · 그리기 ${r.paint_ms}ms) · ${esc(r.models)}</p>
+    </div>
+    <div class="ml-result-grid">
+      <div>
+        <div class="before-after-slider">
+          <div class="comparison-frame">
+            <img class="comparison-image" src="${im.input}" alt="헤어스타일 변경 전" draggable="false">
+            <div class="comparison-before" id="cmpAfter"><img class="comparison-image" id="afterImg" src="${afterImage()}" alt="헤어스타일 변경 후" draggable="false"></div>
+            <div class="comparison-divider" id="cmpDivider" aria-hidden="true"></div>
+            <button type="button" class="comparison-replay is-hidden" id="replay" data-act="replay">↻ 다시 보기</button>
+          </div>
+          <div class="comparison-controls">
+            <div class="comparison-control-labels"><span>BEFORE</span><span>AFTER</span></div>
+            <input class="comparison-range" id="cmpRange" type="range" min="0" max="100" step="0.1" value="0" aria-label="변경 전후 헤어스타일 비교">
+            <p class="comparison-hint">슬라이더를 움직여 헤어스타일 변화를 확인해 보세요.</p>
+          </div>
+        </div>
+        ${chips}
+      </div>
+      <div class="ml-side">
+        <h3>보낸 값 (BE가 보내는 modelTag)</h3>
+        <dl class="studio-summary-list">
+          <div><dt>기장</dt><dd>${esc(p.length)} <small>${esc(r.tags.length)}</small></dd></div>
+          <div><dt>헤어스타일</dt><dd>${esc(p.style)} <small>${esc(r.tags.style)}</small></dd></div>
+          <div><dt>컬</dt><dd>${esc(p.curl)} <small>${esc(r.tags.curl)}</small></dd></div>
+          <div><dt>컬러</dt><dd><i style="background:${esc(p.hex)}"></i>${esc(p.color)} <small>${esc(r.tags.color)}</small></dd></div>
+          <div><dt>결과 크기</dt><dd>${r.size[0]}×${r.size[1]}</dd></div>
+        </dl>
+        ${r.notes?.length ? `<ul class="ml-notes">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        <p class="ml-prompt">프롬프트(klein용): ${esc(r.prompt)}</p>
+      </div>
+    </div>
+    <details class="ml-details" open>
+      <summary>단계별 그림</summary>
+      <div class="ml-detail-grid">
+        <figure><img src="${im.boundary}" alt="경계 추출 결과"><figcaption>② 경계 추출 (SegFormer: 머리 빨강 · 얼굴 파랑)</figcaption></figure>
+        ${im.raw ? `<figure><img src="${im.raw}" alt="그리기 모델이 바로 낸 그림"><figcaption>그리기 모델이 바로 낸 그림 (HairFastGAN 1024 정사각형). 얼굴 기준으로 돌리고 확대한 구도라 FE 슬라이더에는 쓰지 않아요</figcaption></figure>` : ""}
+        <figure><img src="${im.input}" alt="보낸 사진"><figcaption>① 보낸 사진 (${r.size[0]}×${r.size[1]})</figcaption></figure>
+        ${im.model_input ? `<figure class="wide"><img src="${im.model_input}" alt="그리기 모델 입력"><figcaption>④ 그리기 모델 입력: 맞춘 얼굴 · 모양 참고 · 색 참고 · 출력</figcaption></figure>` : ""}
+      </div>
+    </details>`;
+  $("cmpRange").addEventListener("input", (ev) => { stopPlay(); setPos(Number(ev.target.value)); });
+  $("cmpRange").addEventListener("pointerdown", stopPlay);
+  setPos(0);
+}
+
+const slider = { raf: 0, timer: 0 };
+function setPos(p) {
+  const after = $("cmpAfter"), divider = $("cmpDivider"), range = $("cmpRange");
+  if (!after) return;
+  after.style.clipPath = `inset(0 ${100 - p}% 0 0)`;
+  divider.style.left = `${p}%`;
+  range.value = p;
+  range.setAttribute("aria-valuetext", `AFTER 이미지 ${Math.round(p)}%`);
+}
+function stopPlay() {
+  cancelAnimationFrame(slider.raf);
+  clearTimeout(slider.timer);
+  $("replay")?.classList.remove("is-hidden");
+}
+function play() {  // FE BeforeAfterSlider: BEFORE 0.5초 → 2초 동안 AFTER로
+  stopPlay();
+  if (!$("cmpAfter")) return;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { setPos(100); return; }
+  $("replay")?.classList.add("is-hidden");
+  setPos(0);
+  slider.timer = setTimeout(() => {
+    const start = performance.now();
+    const step = (now) => {
+      const t = Math.min((now - start) / 2000, 1);
+      setPos(Math.round(t * t * (3 - 2 * t) * 1000) / 10);
+      if (t < 1) slider.raf = requestAnimationFrame(step);
+      else $("replay")?.classList.remove("is-hidden");
+    };
+    slider.raf = requestAnimationFrame(step);
+  }, 500);
+}
+function setView(key) {
+  S.view = key;
+  $("afterImg").src = afterImage();
+  document.querySelectorAll(".ml-chip").forEach((b) => {
+    const on = b.dataset.key === key;
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  if ($("modeHelp")) $("modeHelp").textContent = MODE_HELP[key] || "";
+}
+
+// ---------------------------------------------------------------- 서버
+async function loadCatalog() {
+  try {
+    const res = await fetch("/v1/test/catalog", { cache: "no-store" });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+    S.cat = body; S.engine = body.engine; S.catError = "";
+  } catch (e) {
+    S.catError = e.message || String(e);
+    setTimeout(loadCatalog, 5000);
+  }
+  renderBar(); renderAll();
+  if (S.cat && S.engine?.state === "loading") setTimeout(pollHealth, 3000);
+}
+async function pollHealth() {
+  try {
+    const h = await (await fetch("/health", { cache: "no-store" })).json();
+    S.engine = { ...S.engine, state: h.state, stage: h.stage, error: h.error };
+    if (h.state !== "loading") { await loadCatalog(); return; }
+  } catch { /* 서버가 다시 뜨는 중 */ }
+  renderBar(); renderAside(); renderMobile();
+  setTimeout(pollHealth, 3000);
+}
+
+function errorText(status, body) {
+  let d = body?.detail;
+  if (Array.isArray(d)) d = d.map((x) => `${(x.loc || []).slice(1).join(".")}: ${x.msg}`).join("\n");
+  if (status === 503) return `모델을 불러오는 중이거나 불러오지 못했어요 (503).\n${d || ""}`;
+  return `${d || "알 수 없는 오류"} (${status})`;
+}
+
+async function generate() {
+  if (!canGenerate()) return;
+  const s = sel();
+  const fd = new FormData();
+  fd.append("image", S.photo, "miro-photo-512.jpg");
+  fd.append("style", s.style.modelTag);
+  fd.append("length", s.length.modelTag);
+  fd.append("curl", s.curl.modelTag);
+  fd.append("color", s.color.modelTag);
+  const shape = $("shapeRef").files[0], color = $("colorRef").files[0];
+  if (shape) fd.append("shape_image", shape);
+  if (color) fd.append("color_image", color);
+  const picked = { length: s.length.label, style: s.style.name, curl: s.curl.label, color: s.color.name, hex: s.color.hexCode };
+
+  S.busy = true; S.error = ""; S.startedAt = performance.now();
+  S.timer = setInterval(() => document.querySelectorAll(".ml-elapsed").forEach((n) => { n.textContent = elapsedText(); }), 250);
+  renderAside(); renderMobile(); renderResult();
+  $("result").scrollIntoView({ behavior: "smooth", block: "start" });
+  try {
+    const res = await fetch("/v1/test/run", { method: "POST", body: fd });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(errorText(res.status, body));
+    S.result = body; S.picked = picked;
+    S.view = body.paste && body.images.variants[body.paste] ? body.paste : "";
+  } catch (e) {
+    S.error = e.message || String(e);
+    S.result = null;
+  } finally {
+    S.busy = false;
+    clearInterval(S.timer);
+    renderAside(); renderMobile(); renderResult();
+    if (S.result) play();
+  }
+}
+
+// ---------------------------------------------------------------- 사진 (FE PhotoCropModal: 1:1, 처음 80%, 512×512 JPEG 0.92)
+const crop = { url: "", box: { x: 0, y: 0, size: 0 }, drag: null };
+function setPhoto(blob) {
+  if (S.photoUrl) URL.revokeObjectURL(S.photoUrl);
+  S.photo = blob; S.photoUrl = blob ? URL.createObjectURL(blob) : ""; S.photoError = "";
+  S.result = null; S.error = "";
+}
+function openCrop(file) {
+  if (crop.url) URL.revokeObjectURL(crop.url);
+  crop.url = URL.createObjectURL(file);
+  const img = $("cropImg");
+  img.onload = () => requestAnimationFrame(layoutCrop);
+  img.onerror = () => { closeCrop(); S.photoError = "사진을 읽을 수 없어요. JPG 또는 PNG 사진인지 확인해 주세요."; renderFlow(); };
+  img.src = crop.url;
+  $("crop").hidden = false;
+  document.body.style.overflow = "hidden";
+}
+function layoutCrop() {
+  const r = $("cropImg").getBoundingClientRect();
+  const size = Math.min(r.width, r.height) * 0.8;
+  crop.box = { x: (r.width - size) / 2, y: (r.height - size) / 2, size };
+  drawCrop();
+}
+function drawCrop() {
+  const b = $("cropBox").style;
+  b.left = `${crop.box.x}px`; b.top = `${crop.box.y}px`; b.width = b.height = `${crop.box.size}px`;
+}
+function closeCrop() {
+  $("crop").hidden = true;
+  document.body.style.overflow = "";
+  if (crop.url) { URL.revokeObjectURL(crop.url); crop.url = ""; }
+}
+async function applyCrop() {
+  const img = $("cropImg");
+  const r = img.getBoundingClientRect();
+  const sx = img.naturalWidth / r.width, sy = img.naturalHeight / r.height;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, crop.box.x * sx, crop.box.y * sy, crop.box.size * sx, crop.box.size * sy, 0, 0, 512, 512);
+  const blob = await new Promise((ok) => canvas.toBlob(ok, "image/jpeg", 0.92));
+  closeCrop();
+  if (!blob) { S.photoError = "512×512 이미지 생성에 실패했어요."; renderAll(); return; }
+  setPhoto(blob);
+  S.step = 2;
+  S.tab = S.length ? "style" : "length";
+  renderAll();
+}
+$("cropStage").addEventListener("pointerdown", (ev) => {
+  if (!ev.target.closest("#cropBox")) return;
+  ev.preventDefault();
+  crop.drag = { mode: ev.target.id === "cropHandle" ? "size" : "move", x: ev.clientX, y: ev.clientY, box: { ...crop.box } };
+  $("cropStage").setPointerCapture(ev.pointerId);
+});
+$("cropStage").addEventListener("pointermove", (ev) => {
+  const d = crop.drag;
+  if (!d) return;
+  const r = $("cropImg").getBoundingClientRect();
+  const dx = ev.clientX - d.x, dy = ev.clientY - d.y;
+  if (d.mode === "move") {
+    crop.box.x = Math.min(Math.max(0, d.box.x + dx), r.width - d.box.size);
+    crop.box.y = Math.min(Math.max(0, d.box.y + dy), r.height - d.box.size);
+  } else {
+    const limit = Math.min(r.width - d.box.x, r.height - d.box.y);
+    crop.box.size = Math.min(Math.max(80, d.box.size + Math.max(dx, dy)), limit);
+  }
+  drawCrop();
+});
+["pointerup", "pointercancel"].forEach((t) => $("cropStage").addEventListener(t, () => { crop.drag = null; }));
+window.addEventListener("resize", () => { if (!$("crop").hidden) layoutCrop(); });
+
+$("fileInput").addEventListener("change", (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = "";
+  if (!file) return;
+  if (!file.type.startsWith("image/")) { S.photoError = "이미지 파일만 선택할 수 있어요."; renderFlow(); return; }
+  if (file.size > 10 * 1024 * 1024) { S.photoError = "10MB 이하의 사진을 선택해 주세요."; renderFlow(); return; }
+  openCrop(file);
+});
+
+// ---------------------------------------------------------------- 고르기
+function afterSelect() { renderTabs(); renderPanel(); renderAside(); renderMobile(); }
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-act]");
+  if (!t || t.disabled) return;
+  const id = t.dataset.id;
+  switch (t.dataset.act) {
+    case "pick": $("fileInput").click(); break;
+    case "remove-photo": setPhoto(null); S.step = 1; renderAll(); break;
+    case "step": if (Number(t.dataset.step) === 2 && !S.photo) return; S.step = Number(t.dataset.step); renderAll(); break;
+    case "tab": S.tab = t.dataset.tab; renderTabs(); renderPanel(); break;
+    case "length":  // FE handleLengthSelect: 기장을 바꾸면 스타일·컬을 다시 고른다
+      if (S.length !== id) { S.style = ""; S.curl = ""; }
+      S.length = id; S.query = ""; S.tab = "style"; afterSelect(); break;
+    case "style": S.style = id; S.curl = ""; S.tab = "curl"; afterSelect(); break;
+    case "curl": S.curl = id; S.tab = "color"; afterSelect(); break;
+    case "color": S.color = id; afterSelect(); break;
+    case "clear-search": S.query = ""; renderPanel(); $("search")?.focus(); break;
+    case "generate": generate(); break;
+    case "view": setView(t.dataset.key); break;
+    case "replay": play(); break;
+    case "crop-cancel": closeCrop(); break;
+    case "crop-apply": applyCrop(); break;
+  }
+});
+document.addEventListener("input", (ev) => {
+  if (ev.target.id !== "search") return;
+  S.query = ev.target.value;
+  document.querySelector(".studio-search-clear").hidden = !S.query;
+  renderStyleGrid();
+});
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("crop").hidden) closeCrop(); });
+
+renderBar();
+renderAll();
+loadCatalog();
+</script>
+</body>
+</html>
