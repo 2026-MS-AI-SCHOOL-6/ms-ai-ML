@@ -158,17 +158,18 @@ jobs:
           docker logs vi-ml
           exit 1
 
-      # 모델은 서버가 뜬 뒤 백그라운드에서 올린다 (Qwen 인코딩 → 그리기 모델 → 경계 모델). 다 올라올 때까지 기다린다
-      - name: 모델 준비 확인 (최대 30분)
+      # 모델은 서버가 뜬 뒤 백그라운드에서 올린다 (그리기 모델 → 경계 모델). 다 올라올 때까지 기다린다
+      # HairFastGAN은 1분 안팎이라 최대 3분. klein으로 바꾸면 첫 시작에 Qwen 인코딩이 길어서 이 시간을 늘린다
+      - name: 모델 준비 확인 (최대 3분)
         run: |
-          for i in $(seq 1 180); do
+          for i in $(seq 1 36); do
             state=$(curl -fs http://localhost:8000/health | grep -o '"state":"[a-z]*"' | cut -d'"' -f4)
             case "$state" in
               ready) curl -s http://localhost:8000/health; echo; exit 0 ;;
               error) curl -s http://localhost:8000/health; echo; docker logs --tail 80 vi-ml; exit 1 ;;
             esac
-            sleep 10
+            sleep 5
           done
-          echo "30분 안에 모델이 준비되지 않았습니다"
+          echo "3분 안에 모델이 준비되지 않았습니다"
           docker logs --tail 80 vi-ml
           exit 1
