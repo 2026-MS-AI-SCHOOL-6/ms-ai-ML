@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # 2) 모델 패키지 (PyTorch CUDA 빌드 등, 약 7GB). CI와 GPU 없는 VM은 WITH_GPU=0으로 건너뛰고 스텁으로 뜬다
 #    - CLIP(HairFastGAN): PyPI에 설치 파일이 없고 설치 스크립트가 pkg_resources를 써서 고정 커밋을 따로 설치한다
-#    - fonts-nanum: 시험 경로(/v1/test/transform) 그림의 한글
+#    - fonts-nanum: 시험 묶음(/v1/test/styles·colors) 표의 한글
 ARG WITH_GPU=1
 ARG CLIP_URL=https://github.com/openai/CLIP/archive/a1d071733d7111c9c014f024669f959182114e33.zip
 COPY requirements-gpu.txt .

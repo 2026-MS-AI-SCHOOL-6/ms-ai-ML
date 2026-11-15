@@ -1,4 +1,4 @@
-"""시험용 그림: 경계 모델 결과 겹쳐 그리기(시험 화면), 전체 조합 결과를 한 장으로(/v1/test/all)"""
+"""시험 묶음(/v1/test/styles·colors)의 그림: 경계 모델 결과 겹쳐 그리기, 여러 조합 결과를 한 장으로"""
 
 from pathlib import Path
 

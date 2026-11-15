@@ -1,4 +1,4 @@
-"""그리기 모델: FLUX.2 klein 9B (diffusers Flux2KleinPipeline).
+"""그리기 모델: FLUX.2 klein 9B 또는 4B (diffusers Flux2KleinPipeline, PAINT_MODEL 폴더대로).
 
 - transformer: fp8(float8_e4m3fn)로 저장하고, 층마다 계산할 때만 fp16으로 올려 계산한다 (diffusers layerwise casting).
   T4는 bf16을 하드웨어로 지원하지 않아 계산은 fp16으로 한다.
@@ -40,19 +40,17 @@ class PaintJob:
     prompt: str
     embeds: Any = None            # klein: RAM에 얼려 둔 글자 임베딩
     negative: Any = None
-    shape_ref: Image.Image | None = None   # 시험 경로에서 올린 모양 참고 사진 (HairFastGAN)
-    color_ref: Image.Image | None = None   # 시험 경로에서 올린 색 참고 사진 (HairFastGAN)
     work_key: bytes | None = None          # 사진 픽셀의 해시. 같은 사진이면 얼굴 맞추기 결과를 다시 쓴다 (HairFastGAN)
 
 
 @dataclass
 class PaintOutput:
     image: Image.Image                     # 작업 크기 결과
-    model_input: Image.Image | None = None  # 모델에 넣은 것 (시험 경로 그림용)
+    model_input: Image.Image | None = None  # 모델에 넣은 것 (확인용)
     raw: Image.Image | None = None          # 모델이 바로 낸 것
     notes: list[str] = field(default_factory=list)
     pasted: bool = False                   # 이미 바뀐 곳만 원본에 붙였는지 (HairFastGAN은 스스로 붙인다)
-    variants: dict[str, Image.Image] = field(default_factory=dict)  # 합성 방식별 결과 (HairFastGAN, 시험 화면 비교용)
+    variants: dict[str, Image.Image] = field(default_factory=dict)  # 합성 방식별 결과 (HairFastGAN)
     paste: str = ""                        # image가 어느 합성 방식인지
 
 

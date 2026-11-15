@@ -6,9 +6,10 @@
                         받은 태그 네 개를 응답 헤더 X-Style·X-Length·X-Curl·X-Color로 그대로 돌려준다 (로그용)
   POST /v1/test/styles  시험: 사진 한 장 → 모든 스타일 · 기장 · 컬 (컬러 하나)   (app/batch.py)
   POST /v1/test/colors  시험: 사진 한 장 → 모든 스타일 · 기장 × 컬러 (기본 컬)  (app/batch.py)
-  GET  /test            시험 화면: FE 스튜디오처럼 버튼으로 고르고 전후 비교 슬라이더로 본다 (app/testpage.py)
 
-/v1/transform 은 /v1/infer 와 같은 구조다 (multipart의 image 파일 → 같은 형식의 사진). 태그 네 개만 더 받는다.
+/v1/transform 은 /v1/infer 와 같은 구조다 (multipart의 image 파일 → 사진). 태그 네 개만 더 받는다.
+/v1/transform 과 시험 묶음은 사진을 FE가 보내는 모양(정사각형 512×512 JPEG)으로 맞춘 뒤 처리한다 (read_photo, app/mock.py).
+BE를 거친 요청은 FE가 이미 그 모양으로 보내서 그대로고, Swagger에 올린 사진만 바뀐다 → Swagger 시험이 FE → BE → ML과 같은 조건.
 Swagger(/docs)에서는 태그 칸이 DB modelTag 드롭다운이고, 고른 스타일에 있는 기장만·고른 스타일·기장에 있는 컬만 보인다
 (app/static/docs/combos.js). 서버는 글자로 받아 조합 JSON에서 찾는다
 (BE가 보낸 값의 대소문자·띄어쓰기는 무시, 없는 조합은 422와 함께 고를 수 있는 기장·컬을 알려 준다).
@@ -29,7 +30,7 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
-from . import batch, testpage
+from . import batch, mock
 from .config import load_settings
 from .engine import Engine, NotReady, UnknownCombo
 from .hairfast import MissingRef, NoFace
@@ -38,7 +39,7 @@ from .prompts import KINDS, TAGS, Catalog, load_catalog
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ml")
 
-# 이 형식으로 들어온 사진은 같은 형식으로, 나머지는 PNG로 돌려준다
+# 이 형식으로 들어온 사진은 같은 형식으로, 나머지는 PNG로 돌려준다 (/v1/infer)
 KEEP_FORMATS = {"JPEG", "PNG", "WEBP"}
 
 STAMP_TEXT = "ML passed"
@@ -101,6 +102,8 @@ app = FastAPI(
         "- **/v1/transform**: BE가 부르는 경로. Swagger에서는 태그 네 개를 드롭다운에서 골라 바로 시험한다 "
         "(고를 수 없는 조합이면 422와 함께 고를 수 있는 기장·컬을 알려 준다). "
         "받은 태그는 응답 헤더 X-Style·X-Length·X-Curl·X-Color로 그대로 돌아온다.\n"
+        "- **사진**: FE처럼 정사각형 512×512 JPEG로 맞춘 뒤 처리한다 (자르지 않고 짧은 쪽을 가장자리 픽셀로 채워 정사각형으로). "
+        "FE → BE로 온 사진은 이미 그 모양이라 그대로다.\n"
         "- **시험 묶음**: 사진 한 장으로 여러 조합을 한 번에 그려 한 장으로 본다. "
         "/v1/test/styles (모든 스타일·기장·컬, 컬러 하나), /v1/test/colors (모든 스타일·기장 × 컬러, 컬은 기본 컬)."
     ),
@@ -140,6 +143,16 @@ def read_image(upload: UploadFile) -> tuple[Image.Image, str]:
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
         raise HTTPException(status_code=400, detail="이미지 파일을 읽을 수 없습니다.") from e
     return img, fmt
+
+
+def read_photo(upload: UploadFile) -> tuple[Image.Image, str]:
+    """합성·시험 경로의 사진 읽기 → (사진, "JPEG"). FE → BE로 온 모양(512×512 JPEG)이 아니면
+    FE가 하는 처리를 흉내 내서 그 모양으로 바꾼다 (app/mock.py)"""
+    img, fmt = read_image(upload)
+    if mock.is_fe_photo(img, fmt):
+        return img, fmt
+    log.info("사진을 FE가 보내는 모양으로 바꿈: %dx%d %s → %dx%d JPEG", *img.size, fmt, mock.SIZE, mock.SIZE)
+    return mock.fe_photo(img), "JPEG"
 
 
 def image_response(img: Image.Image, fmt: str, headers: dict | None = None) -> Response:
@@ -183,7 +196,7 @@ def infer(image: Annotated[UploadFile, File(description="사진 파일")]):
     response_class=Response,
     summary="추론: 머리카락 오려내기 → 태그대로 새 머리 그리기 (받은 태그는 응답 헤더로 그대로)",
     responses={
-        200: {"content": {"image/*": {}}, "description": "새 머리를 그린 사진 (받은 사진과 같은 크기·형식)",
+        200: {"content": {"image/jpeg": {}}, "description": "새 머리를 그린 사진 (512×512 JPEG, FE가 보내는 모양과 같음)",
               "headers": {**ECHO_DOC,
                           "X-Elapsed-Ms": {"description": "처리 시간", "schema": {"type": "string"}},
                           "X-Models": {"description": "쓴 모델", "schema": {"type": "string"}}}},
@@ -194,7 +207,8 @@ def infer(image: Annotated[UploadFile, File(description="사진 파일")]):
     },
 )
 def transform(
-    image: Annotated[UploadFile, File(description="사진 파일 (FE는 512×512 JPEG)")],
+    image: Annotated[UploadFile, File(description="사진 파일. FE처럼 정사각형 512×512 JPEG로 맞춘 뒤 처리한다 "
+                                                  "(자르지 않고 짧은 쪽을 가장자리 픽셀로 채워 정사각형으로. 이미 512×512 JPEG면 그대로)")],
     style: Annotated[str, _tag_form("style", "스타일")],
     length: Annotated[str, _tag_form("length", "기장")],
     curl: Annotated[str, _tag_form("curl", "컬")],
@@ -207,7 +221,7 @@ def transform(
     if empty:
         raise HTTPException(status_code=422, detail=f"태그 값이 비어 있습니다: {', '.join(empty)}", headers=echo)
     try:
-        img, fmt = read_image(image)
+        img, fmt = read_photo(image)
     except HTTPException as e:
         e.headers = {**(e.headers or {}), **echo}
         raise
@@ -236,8 +250,5 @@ def _call(fn, *args, headers: dict | None = None):
 
 # ---------------------------------------------------------------- 3. 시험
 
-# 사진 한 장 → 여러 조합 (Swagger '시험' 묶음, app/batch.py)
-app.include_router(batch.make_router(engine, CATALOG, read_image))
-# 시험 화면 (/test). Swagger에는 숨긴다 (app/testpage.py)
-app.mount("/test/static", StaticFiles(directory=testpage.STATIC), name="test-static")
-app.include_router(testpage.make_router(engine, CATALOG, _call, read_image))
+# 사진 한 장 → 여러 조합 (Swagger '시험' 묶음, app/batch.py). 사진은 /v1/transform과 같이 FE 모양으로 맞춘다
+app.include_router(batch.make_router(engine, CATALOG, read_photo))

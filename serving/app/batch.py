@@ -30,12 +30,23 @@ from .engine import NotReady
 from .hairfast import NoFace
 from .prompts import Catalog
 from .sheet import make_grid, overlay, tile_size
-from .testpage import curl_label, length_label
 
 log = logging.getLogger("ml")
 
 DEFAULT_CURLS = ("STRAIGHT", "C_CURL", "S_CURL", "J_CURL")  # /v1/test/colors의 컬: 앞에서부터 그 스타일·기장에 있는 것
 OUTPUTS = ("jpeg", "zip")  # 결과 표 한 장 | ZIP(한 장 + 결과 원본 + manifest.csv)
+
+# 표에 쓰는 기장·컬 이름: FE src/data/hairCategoryAssets.js와 같다 (FE는 기장·컬을 DB 이름 대신 이 이름으로 보여 준다)
+LENGTH_NAMES = {"VERY_SHORT": "베리숏", "SHORT": "숏", "CHIN_LENGTH": "턱선 길이", "SHOULDER_LENGTH": "어깨 길이", "LONG": "롱"}
+CURL_NAMES = {"STRAIGHT": "스트레이트", "J_CURL": "J컬", "C_CURL": "C컬", "S_CURL": "S컬"}
+
+
+def length_label(row: dict) -> str:
+    return LENGTH_NAMES.get(row["id"], row["name"])
+
+
+def curl_label(row: dict) -> str:
+    return CURL_NAMES.get(row["id"], row["name"])
 
 
 def find_tag(cat: Catalog, tag: str, value: str, what: str) -> dict:
@@ -247,8 +258,8 @@ async def run_rows(request: Request, engine, img: Image.Image, rows: list[Row], 
     return Response(data, media_type="application/zip", headers=headers)
 
 
-def make_router(engine, catalog: Catalog | None, read_image) -> APIRouter:
-    """main.py의 엔진·카탈로그·사진 읽기(read_image)를 받아 두 시험 경로를 만든다"""
+def make_router(engine, catalog: Catalog | None, read_photo) -> APIRouter:
+    """main.py의 엔진·카탈로그·사진 읽기(read_photo: FE 모양으로 맞춤)를 받아 두 시험 경로를 만든다"""
     router = APIRouter(tags=["시험"])
     styles = catalog.styles if catalog else []
     colors = catalog.colors if catalog else []
@@ -302,7 +313,7 @@ def make_router(engine, catalog: Catalog | None, read_image) -> APIRouter:
     )
     async def test_styles(
         request: Request,
-        image: Annotated[UploadFile, File(description="얼굴 사진 (FE처럼 512×512면 BE 요청과 같은 조건)")],
+        image: Annotated[UploadFile, File(description="얼굴 사진. /v1/transform과 같이 FE가 보내는 모양(정사각형 512×512 JPEG)으로 맞춘 뒤 그린다")],
         color: Annotated[str, Form(description=f"컬러 modelTag 하나 (BE가 보내는 값). {color_names}",
                                    json_schema_extra=enum(color_tags))] = first_color,
         output: Annotated[str, Form(description="jpeg = 결과 표 한 장, zip = 한 장 + 결과 원본 + manifest.csv",
@@ -311,7 +322,7 @@ def make_router(engine, catalog: Catalog | None, read_image) -> APIRouter:
         if not catalog:
             raise HTTPException(status_code=503, detail="data/prompts.json을 읽지 못해 조합 목록이 없습니다")
         picked = find_tag(catalog, "color", color, "컬러")
-        img, _ = read_image(image)
+        img, _ = read_photo(image)
         kind = start(output)
         try:
             return await run_rows(request, engine, img, plan_styles(catalog, picked), test="test/styles",
@@ -335,7 +346,7 @@ def make_router(engine, catalog: Catalog | None, read_image) -> APIRouter:
     )
     async def test_colors(
         request: Request,
-        image: Annotated[UploadFile, File(description="얼굴 사진 (FE처럼 512×512면 BE 요청과 같은 조건)")],
+        image: Annotated[UploadFile, File(description="얼굴 사진. /v1/transform과 같이 FE가 보내는 모양(정사각형 512×512 JPEG)으로 맞춘 뒤 그린다")],
         style: Annotated[str, Form(description=f"스타일 modelTag 하나 (BE가 보내는 값). 비우면(--) 모든 스타일. {style_names}",
                                    json_schema_extra=enum(style_tags))] = "",
         output: Annotated[str, Form(description="jpeg = 결과 표 한 장, zip = 한 장 + 결과 원본 + manifest.csv",
@@ -344,7 +355,7 @@ def make_router(engine, catalog: Catalog | None, read_image) -> APIRouter:
         if not catalog:
             raise HTTPException(status_code=503, detail="data/prompts.json을 읽지 못해 조합 목록이 없습니다")
         picked = [find_tag(catalog, "style", style, "스타일")] if style.strip() else list(styles)
-        img, _ = read_image(image)
+        img, _ = read_photo(image)
         kind = start(output)
         try:
             scope = "스타일 전부" if len(picked) > 1 else f"스타일 {picked[0]['name']}"

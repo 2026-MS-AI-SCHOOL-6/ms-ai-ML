@@ -8,7 +8,7 @@
      stub:     모델 없음
   3) 경계 모델 올리기 (SEG_DEVICE: auto면 GPU가 있을 때 GPU, 없으면 CPU)
 
-요청 (/v1/transform, 시험용 /v1/test/all·/v1/test/run)
+요청 (/v1/transform, 시험 묶음 /v1/test/styles·colors). 사진은 main.py가 FE 모양(512×512 JPEG)으로 맞춰서 넘긴다
   사진 → 작업 크기로 → 머리카락 찾기(SegFormer) → 넓혀서 지우기 → 그리기 → 원본과 섞기 → 원래 크기로
   섞기: klein은 PASTE_BACK=1일 때 바뀐 곳만 원본에 붙인다. HairFastGAN은 스스로 섞는다 (HAIRFAST_PASTE, app/hairfast.py)
   GPU는 한 번에 한 요청만 쓴다 (lock). BE 워커도 기본 1건씩 보낸다.
@@ -59,11 +59,23 @@ class Stages:
 
 
 def pick_engine(s: Settings) -> str:
+    """PAINT_ENGINE → 쓸 그리기 모델. 서버 설정 두 벌이 이 값으로 갈린다 (server_v1.env: hairfast, server_v2.env: klein).
+    고른 모델에 필요한 경로가 비었거나 없으면 바로 알린다 (적재 실패 이유가 /health의 error에 나온다)"""
     engine = s.paint_engine
     if engine == "auto":
         engine = "klein" if s.paint_model else "hairfast" if s.hairfast_dir else "stub"
     if engine not in ENGINES:
         raise ValueError(f"PAINT_ENGINE은 auto | {' | '.join(ENGINES)} 중 하나여야 합니다 (지금 값: {engine})")
+    paths = {  # (키, 값, 꼭 있어야 하는지)
+        "klein": [("PAINT_MODEL", s.paint_model, True), ("PAINT_TRANSFORMER", s.paint_transformer, False),
+                  ("PAINT_LORA", s.paint_lora, False)],
+        "hairfast": [("HAIRFAST_DIR", s.hairfast_dir, True)],
+    }.get(engine, [])
+    for key, path, required in paths:
+        if path is None and required:
+            raise ValueError(f"PAINT_ENGINE={engine}인데 {key} 값이 비어 있습니다")
+        if path is not None and not path.exists():
+            raise FileNotFoundError(f"{key} 경로가 없습니다: {path}")
     return engine
 
 
@@ -114,6 +126,9 @@ class Engine:
                 self.torch = self._step("PyTorch 불러오기", lambda: importlib.import_module("torch"))
 
             if engine == "klein":
+                if not s.paste_back:
+                    log.warning("PASTE_BACK=0: klein이 다시 그린 사진 전체(얼굴·배경 포함)를 돌려줍니다. "
+                                "바뀐 곳(지운 머리 ∪ 새 머리)만 원본에 붙이려면 PASTE_BACK=1")
                 reserve = load_ram_bytes(s)
                 self.bank = self._step("글자 인코딩 (Qwen → RAM, 끝나면 Qwen 내림)", lambda: build_bank(
                     prompts, s.paint_model, s.prompt_max_tokens, s.text_compute_dtype, s.text_batch,
@@ -156,7 +171,7 @@ class Engine:
             "prompts": {"count": len(self.bank), "source": self.bank.source, "ram_mb": self.bank.nbytes // 2**20},
             "load_seconds": self.seconds,
         }
-        if self.batch is not None:  # 전체 조합 시험이 도는 중 (/v1/test/all)
+        if self.batch is not None:  # 시험 묶음이 도는 중 (/v1/test/styles·colors)
             info["batch"] = dict(self.batch)
         torch = self.torch  # 스텁 모드에서는 torch를 불러오지 않는다
         try:
@@ -207,7 +222,7 @@ class Engine:
                 text += f". {style['modelTag']}에서 고를 수 있는 기장 + 컬: {' / '.join(options)}"
         return text
 
-    def _run(self, image: Image.Image, tags: dict, shape_ref=None, color_ref=None) -> Stages:
+    def _run(self, image: Image.Image, tags: dict) -> Stages:
         s = self.s
         i = self._check(tags)
         prompt = self.bank.prompts[i].text if i is not None else render(tags)
@@ -233,7 +248,7 @@ class Engine:
                 job = PaintJob(work=work, hairless=hairless, hair=masks.hair, face=masks.face, tags=tags, prompt=prompt,
                                embeds=self.bank.prompt_embeds(i) if real_klein else None,
                                negative=self.bank.negative_embeds() if real_klein else None,
-                               shape_ref=shape_ref, color_ref=color_ref, work_key=key)
+                               work_key=key)
                 out = self.painter.run(job, self.segmenter)
                 final = out.image
                 if not out.pasted and s.paste_back and isinstance(self.segmenter, HairSegmenter):
@@ -256,6 +271,6 @@ class Engine:
         out = st.final if st.final.size == image.size else st.final.resize(image.size, Image.LANCZOS)
         return out, {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "prompt": st.prompt}
 
-    def transform_stages(self, image: Image.Image, tags: dict, shape_ref=None, color_ref=None) -> Stages:
-        """시험 경로: 단계별 결과를 모두 돌려준다"""
-        return self._run(image, tags, shape_ref, color_ref)
+    def transform_stages(self, image: Image.Image, tags: dict) -> Stages:
+        """시험 묶음: 단계별 결과를 모두 돌려준다 (표 맨 위의 보낸 사진·경계 추출)"""
+        return self._run(image, tags)
