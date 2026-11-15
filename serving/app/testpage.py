@@ -1,6 +1,6 @@
 """시험 화면: FE 스튜디오와 같은 순서·모양으로 사진과 태그를 고르고, 이 추론 서버로 바로 보내 결과를 본다.
 
-  GET  /test                 화면 (app/static/test/index.html). Swagger 맨 위 링크로 들어간다
+  GET  /test                 화면 (app/static/test/index.html). Swagger에는 링크가 없고 주소로 바로 연다
   GET  /test/static/...      화면이 쓰는 그림 (기장·컬 그림은 FE public/images/categories를 줄인 것)
   GET  /v1/test/catalog      고를 수 있는 것: 기장·스타일·컬·컬러, 가능한 조합(shapes), 모델 상태
   GET  /v1/test/card/{id}    스타일 카드 = HairFastGAN 모양 참고 사진 (HAIRFAST_DIR/refs/shape/<id>.*)

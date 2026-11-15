@@ -96,7 +96,6 @@ app = FastAPI(
     title="ms-ai-ML 추론 서버",
     version="0.5.0",
     description=(
-        "### [▶ 시험 화면 열기 (FE 스튜디오처럼 버튼으로 고르기)](/test)\n\n"
         "머리카락 오려내기(SegFormer-B5) → 태그대로 새 머리 그리기 (FLUX.2 klein 9B, LoRA가 나오기 전까지는 HairFastGAN). "
         "모델 준비 상태는 /health 의 state로 본다.\n\n"
         "- **/v1/transform**: BE가 부르는 경로. Swagger에서는 태그 네 개를 드롭다운에서 골라 바로 시험한다 "
