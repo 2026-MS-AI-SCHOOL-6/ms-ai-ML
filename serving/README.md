@@ -8,27 +8,21 @@
 |---|---|---|---|
 | `GET /health` | 헬스체크 | 없음 | `{"status":"ok", "state":"loading\|ready\|error", "ready":..., ...}` |
 | `POST /v1/infer` | 연결 테스트 (기존 그대로) | multipart `image` | 가운데에 "ML passed" 도장을 찍은 사진 |
-| `POST /v1/transform` | 추론 (BE가 부름) | multipart `image` + `style`, `length`, `curl`, `color` | 새 머리를 그린 사진. 받은 태그는 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`로 그대로 |
+| `POST /v1/transform` | 추론 (BE가 부름) | multipart `image` + `style`, `length`, `curl`, `color` | 새 머리를 그린 512×512 JPEG. 받은 태그는 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`로 그대로 |
 | `POST /v1/test/styles` | 시험: 모든 스타일 · 기장 · 컬 | `image` + `color`(modelTag 하나, 기본 `black hair`) + `output`(`jpeg`·`zip`) | 조합 88개를 그린 표 한 장(JPEG) 또는 ZIP |
 | `POST /v1/test/colors` | 시험: 모든 스타일 · 기장 × 컬러 | `image` + `style`(비우면 전부, modelTag 하나) + `output`(`jpeg`·`zip`) | 스타일·기장 49쌍 × 컬러 19개 = 931개 표 한 장 또는 ZIP. 컬은 기본 컬 |
-| `GET /test` | 시험 화면 | 브라우저로 연다 | FE 스튜디오와 같은 화면에서 고르고, 결과를 전후 비교 슬라이더로 본다 |
 
-- `/v1/transform`은 `/v1/infer`와 구조가 같습니다. 같은 `image` 필드로 사진을 받아 같은 크기·형식(JPEG·PNG·WEBP는 그대로, 나머지는 PNG)의 사진을 돌려주고, 태그 네 개만 더 받습니다. 태그 이름은 BE `imageService.js`가 이미 보내는 이름과 같고, 값은 BE DB의 `modelTag`입니다(4장).
+- `/v1/transform`은 `/v1/infer`와 구조가 같습니다. 같은 `image` 필드로 사진을 받고, 태그 네 개만 더 받습니다. 태그 이름은 BE `imageService.js`가 이미 보내는 이름과 같고, 값은 BE DB의 `modelTag`입니다(4장).
+  - **FE와 같은 사진으로 처리:** FE는 자르기 창에서 정사각형으로 자른 뒤 512×512 JPEG(품질 0.92)로 보내고(`FE/src/utils/cropImage.js`), BE는 그 파일을 그대로 넘깁니다. 그래서 서버는 512×512 JPEG가 아닌 사진(Swagger·curl로 올린 원본)을 같은 모양으로 바꾼 뒤 처리합니다: 짧은 쪽(세로 사진은 양옆, 가로 사진은 위아래)을 가장자리 픽셀로 채워 정사각형 → 512×512 → JPEG 품질 92. FE와 달리 자르지 않는 것은 시험 사진의 어깨·정수리가 잘려 나오지 않게 하려는 것이고, 그냥 512×512로 늘리지 않는 것은 얼굴이 옆으로 넓어지기 때문입니다(413×531 증명사진이면 29%). FE 코드(`cropImage.js`)를 옮겨 적은 흉내라서 `app/mock.py`에 따로 두었고, FE가 바뀌면 같이 고칩니다. 결과도 512×512 JPEG입니다. FE → BE로 온 사진은 그대로 씁니다. `/v1/infer`(연결 테스트)는 바꾸지 않습니다.
   - **받은 태그 되돌려 주기(로그용):** 응답 본문은 사진 그대로 두고, 받은 값 네 개를 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`로 돌려줍니다(오류 응답 422·400에도 붙음). BE는 `mlResponse.headers['x-style']`처럼 읽어 로그에 남기면 됩니다. 한글·줄바꿈처럼 헤더에 못 쓰는 글자는 `%XX`로 바뀝니다. ML 서버 로그에도 `합성 요청: style=... length=... curl=... color=...`가 남습니다.
   - **Swagger에서 바로 시험:** 태그 네 칸이 DB modelTag 드롭다운이고, **고른 스타일에 있는 기장만, 고른 스타일·기장에 있는 컬만 보입니다**(지금 값이 없어지면 남은 첫 값으로 바뀜). 처음 값은 실제 있는 조합(misty perm · long hair · S-curl · black hair)입니다. 기본 Swagger는 칸끼리 이어진 목록이 없어서 `/docs`가 조합표(`data/prompts.json`의 `shapes`)와 보조 스크립트(`app/static/docs/combos.js`)를 넣어 줍니다. 서버는 글자로 받아 다시 검사하므로 curl·BE가 없는 조합을 보내면 422와 함께 그 스타일에서 고를 수 있는 기장·컬을 알려 줍니다(대소문자·띄어쓰기는 무시).
-- **여러 조합을 한 번에 (`/v1/test/styles`, `/v1/test/colors`, Swagger 시험 묶음):** 사진 하나로 여러 조합을 그려 표 한 장으로 돌려줍니다. 맨 위에 보낸 사진과 경계 추출이 나옵니다. 컬러까지 모두 곱하면 1,672개라 둘로 나눴습니다. 태그 칸은 BE가 보내는 값과 같은 modelTag만 받습니다.
+- **여러 조합을 한 번에 (`/v1/test/styles`, `/v1/test/colors`, Swagger 시험 묶음):** 사진 하나로 여러 조합을 그려 표 한 장으로 돌려줍니다. 사진은 `/v1/transform`과 같이 512×512로 맞춥니다. 맨 위에 보낸 사진과 경계 추출이 나옵니다. 컬러까지 모두 곱하면 1,672개라 둘로 나눴습니다. 태그 칸은 BE가 보내는 값과 같은 modelTag만 받습니다.
   - `styles`: BE DB의 스타일·기장·컬 88개 × 컬러 하나(기본 `black hair`). 표의 한 줄이 스타일, 칸 아래에 기장·컬.
   - `colors`: 스타일·기장 49쌍 × 컬러 19개. 컬은 스타일·기장마다 하나: 스트레이트, 없으면 C컬 → S컬 → J컬(`app/batch.py`의 `DEFAULT_CURLS`). `style`을 비우면(Swagger의 `--`) 모든 스타일, modelTag를 고르면 그 스타일만입니다.
   - 같은 결과는 한 번만 그립니다. HairFastGAN은 기장·컬별 참고 사진이 없으면 스타일 카드 하나로 그려서, 같은 스타일은 기장·컬이 달라도 결과가 같습니다. 그래서 그리는 횟수는 `styles` 29번, `colors` 551번입니다(이 PC CPU 한 번 약 12초: `styles` 약 6분, `colors` 한 스타일 약 4분, 전부는 2시간 가까이).
   - `output`을 ZIP으로 고르면 표 한 장, 보낸 사진·경계, 결과 원본(같은 결과는 한 장), `manifest.csv`(조합마다 어느 파일인지, 엑셀로 열림)가 들어 있습니다.
   - 진행 상황은 `/health`의 `batch`와 서버 로그(`docker logs -f vi-ml`)에 나옵니다. 한 번에 하나만 돌고(409), 브라우저를 닫으면 다음 조합에서 멈춥니다. 한 조합씩 GPU를 잡았다 놓아서 그 사이에 BE 요청이 끼어듭니다.
   - 같은 사진이 다시 오면 경계 추출·얼굴 맞추기를 다시 하지 않습니다(마지막 사진 하나만 기억). 반복 시험도 그만큼 빨라집니다.
-- **시험 화면으로 시험하기:** 주소로 바로 엽니다(Swagger에는 링크를 두지 않음). 내 PC http://localhost:8001/test, Azure는 SSH 터널을 열고 http://localhost:8000/test.
-  - FE 스튜디오(`FE/src/pages/Studio.jsx`)와 같은 순서·모양입니다: 사진 선택(정사각형으로 잘라 512×512 JPEG, FE와 같음) → 기장 → 헤어스타일 → 컬 → 컬러 → AI 시뮬레이션 시작.
-  - DB 조합(`data/prompts.json`의 `shapes`)에 있는 것만 보입니다. 기장을 고르면 그 기장의 스타일만, 스타일을 고르면 그 스타일·기장의 컬만 나옵니다.
-  - 결과는 FE 결과 화면처럼 전후 비교 슬라이더로 보고, HairFastGAN이면 합성 방식(3-3) 세 가지를 버튼으로 바꿔 봅니다. 경계 추출·HairFastGAN 1024 출력·모델 입력도 함께 나옵니다.
-  - BE·DB를 거치지 않고 이 서버의 `/v1/test/run`으로 바로 보냅니다. 결과는 저장하지 않습니다. 화면 전용 경로(`/v1/test/run`, `/v1/test/catalog`, `/v1/test/card/{id}`)는 Swagger에서 숨깁니다(`app/testpage.py`).
-  - 한 조합의 단계별 그림(경계 추출, HairFastGAN 1024 출력, 모델 입력, 합성 방식 비교)은 여기서 봅니다. 예전 `POST /v1/test/transform`(한 조합 한 장)은 `/v1/transform` 드롭다운과 이 화면이 같은 일을 해서 없앴습니다.
 - `/health`는 서버가 떠 있으면 항상 200입니다(BE·FE·CI가 `status`를 봅니다). 모델은 서버가 뜬 뒤 백그라운드에서 올리므로, 다 올라왔는지는 `state`가 `ready`인지로 봅니다. 응답에는 단계별 적재 시간, 조합 수, 임베딩 RAM, GPU 메모리도 들어 있습니다.
 
 | `/v1/transform` 응답 | 뜻 |
@@ -65,7 +59,18 @@ GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 �
 
 ## 3. 모델이 오면 (이식 방법)
 
-설정은 모두 환경 변수입니다. 키와 설명은 [.env.sample](.env.sample)에 있고, 내 PC에서는 `serving/local.env`, 서버는 `serving/server.env`에 기록한 값을 레포 Secret `ML_ENV`에 넣습니다(7장, VI의 `T4 추론 서버 가이드.md` 6장). 서버 값을 바꾸면 `ML_ENV`를 고친 뒤 Actions에서 Run workflow로 다시 배포합니다.
+설정은 모두 환경 변수입니다. 키와 설명은 [.env.sample](.env.sample)에 있고, 내 PC에서는 `serving/local.env`, 서버는 `serving/server_v1.env`·`server_v2.env` 중 쓸 쪽에 기록한 값을 레포 Secret `ML_ENV`에 넣습니다(7장, VI의 `T4 추론 서버 가이드.md` 6장). 서버 값을 바꾸면 `ML_ENV`를 고친 뒤 Actions에서 Run workflow로 다시 배포합니다.
+
+서버 설정은 그리기 모델에 따라 두 벌이고, `PAINT_ENGINE` 하나로 갈립니다. 서버는 고른 모델에 필요한 경로가 비었거나 없으면 적재를 멈추고 이유를 `/health`의 `error`에 적습니다(`app/engine.py`의 `pick_engine`). 배포(`ci.yml`)도 같은 값으로 모델 준비와 기다리는 시간을 고릅니다.
+
+| 파일 | `PAINT_ENGINE` | 합성 | 꼭 넣을 값 |
+|---|---|---|---|
+| `server_v1.env` | `hairfast` | 지금 방식: 원본 사진 → HairFastGAN(스타일 카드·hexCode로 칠한 카드) → 원본과 섞기(3-3) | `HAIRFAST_DIR`, `HAIRFAST_PASTE=face` |
+| `server_v2.env` | `klein` | SegFormer로 머리를 지운 사진 + 조합 글자 임베딩(시작할 때 1,672개를 RAM에 만들어 둠) → klein + LoRA → 바뀐 곳만 원본에 붙이기 | `PAINT_MODEL`, `PAINT_LORA`, `EMBED_CACHE_DIR`, `PASTE_BACK=1` |
+
+- 두 방식 모두 경계 모델(`SEG_CHECKPOINT`), Swagger의 FE 흉내(`app/mock.py`, 512×512), 조합 JSON, 시험 묶음은 같이 씁니다. 바뀌는 것은 그리기 모델과 섞는 법뿐입니다.
+- klein은 첫 시작에 조합 글자를 Qwen으로 인코딩해서 오래 걸립니다(배포는 60분까지 기다림). `EMBED_CACHE_DIR`에 저장해 두면 다음 시작부터는 파일에서 바로 읽습니다.
+- `PASTE_BACK=0`이면 klein이 다시 그린 사진 전체(얼굴·배경 포함)를 돌려줍니다(서버 로그에 경고). 서비스에서는 1로 둡니다.
 
 ### 3-1. 경계 모델
 
@@ -77,7 +82,7 @@ GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 �
 
 ### 3-2. 그리기 모델
 
-`PAINT_MODEL`에는 diffusers 형식의 FLUX.2 klein 9B 폴더를 둡니다(VAE·스케줄러·Qwen을 여기서 읽습니다). 학습 결과는 형태에 따라 하나만 더 넣습니다.
+`PAINT_MODEL`에는 diffusers 형식의 FLUX.2 klein 9B 폴더를 둡니다(VAE·스케줄러·Qwen을 여기서 읽습니다). 4B도 같은 형식이면 폴더만 바꾸면 됩니다(임베딩 크기를 그 폴더의 `text_encoder` 설정에서 읽어서, 임베딩 RAM도 그만큼 줄어듭니다). 학습 결과는 형태에 따라 하나만 더 넣습니다.
 
 | 받은 것 | 설정 |
 |---|---|
@@ -113,7 +118,6 @@ GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 �
 | 기장·컬 | 기장·컬별 참고 사진을 넣기 전까지는 반영되지 않음 (참고 사진의 기장·컬대로 그려짐) |
 
 - 마네킹 카드는 얼굴이 없어서 머리 크기만 맞추고, 얼굴이 있는 참고 사진은 사용자 사진처럼 얼굴을 맞춥니다.
-- 시험 화면(`/test`)의 고급 칸에서 모양·색 참고 사진을 올리면 그 사진을 씁니다. 원하는 스타일 사진으로 바로 시험해 볼 수 있습니다.
 
 **합성 방식 (`HAIRFAST_PASTE`)** HairFastGAN은 얼굴 기준으로 돌리고 확대한 1024 정사각형(FFHQ 구도)을 그립니다. 이것을 그대로 돌려주면 FE 결과 화면의 전후 비교 슬라이더와 구도가 맞지 않아서(밀 때 얼굴 위치·크기가 바뀜), 원래 자리로 되돌린 뒤 원본과 섞습니다.
 
@@ -123,11 +127,11 @@ GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 �
 | `hair` | SegFormer로 찾은 옛 머리(14px 넓힘) ∪ 새 머리(6px 넓힘)만 생성본 | 얼굴·배경이 원본이지만, SegFormer가 놓친 머리는 원본이 남고 새 머리는 잘림 |
 | `full` | 생성한 정사각형 전체 | 경계 문제는 없지만 얼굴도 생성본이라 눈 모양·피부결이 조금 바뀜 |
 
-- 세 방식 모두, 섞기 전에 원본의 옛 머리(SegFormer 결과를 14px 넓힘, 얼굴 제외)를 둘레 색으로 메웁니다(피라미드 채움, `hairfast.erase`). FFHQ 정사각형은 정수리·긴 머리를 다 덮지 못해서, 그 밖의 옛 머리가 떠 있는 띠처럼 남는 것을 막습니다.
+- 세 방식 모두, 섞기 전에 원본의 옛 머리(SegFormer 결과를 14px 넓힘, 얼굴 제외)를 둘레 색으로 메웁니다(피라미드 채움, `hairfast.erase`). FFHQ 정사각형은 정수리·긴 머리를 다 덮지 못해서, 그 밖의 옛 머리가 떠 있는 띠처럼 남는 것을 막습니다. 메울 때는 가까운 배경을 먼저 쓰고 얼굴은 참고하지 않습니다(피부색이 섞이면 정수리 위에 누런 회색 띠가 남음).
+- 정사각형이 사진 밖으로 나가면(증명사진처럼 얼굴이 큰 사진) 얼굴 맞추기가 바깥을 흐린 거울상으로 채우고 테두리 안쪽까지 흐리게 섞습니다(FFHQ 방식). 그 근처 생성본은 뿌옇게 번지므로(어깨가 깎인 것처럼 보임) `face`·`full`은 턱 아래의 배경·옷에 원본을 씁니다(`hairfast.edge_trust`). 머리·얼굴 자리와 턱 위는 그대로 생성본입니다. 위쪽 끝은 머리가 닿는 곳인데 경계 모델이 거기 닿은 머리를 자주 놓쳐서, 그곳까지 원본으로 섞으면 옛 머리가 되살아납니다(FE 자르기 창의 처음 위치 그대로 자른 사진에서 확인). 정사각형 테두리 12px도 원본 쪽으로 서서히 섞습니다.
 - **한계:** 정사각형 밖은 HairFastGAN이 그리지 못합니다. 어깨 아래로 내려오는 긴 머리나 아주 큰 머리는 정사각형 밖 부분이 흐리게 메워지고, 새 긴 머리는 정사각형 아래 끝에서 끊깁니다. 사진 전체를 그리는 klein LoRA로 바꾸면 없어지는 한계입니다.
-- 시험 화면은 세 방식을 버튼으로 바꿔 보여 줍니다(같은 HairFastGAN 결과를 섞는 법만 달리 함).
 - 실제 사진 28장(LaPa 24장·FFHQ 2장·증명사진 구도 2장)으로 비교한 기록: 증명사진 구도의 떠 있는 머리 띠는 옛 머리 메우기로 없어졌고, `hair`에서 남던 SegFormer가 놓친 머리(FFHQ ex6의 흰 곱슬머리, ex4 정수리)는 `face`·`full`에서 없어짐. `full`은 눈 모양이 바뀌어서 기본은 `face`.
-- **주의:** 2026-11-14 기준 FE 카드의 그림이 DB 스타일 이름과 맞지 않습니다(예: `style_17` 댄디컷 카드가 긴 웨이브, `style_21` 리젠트컷 카드가 올림머리). HairFastGAN은 카드 그림대로 그리므로 이 스타일들은 결과가 이름과 다릅니다. 카드를 고친 뒤 `--refresh-cards`로 다시 받거나, 스타일별 참고 사진을 `refs/shape/`에 넣습니다. 시험 화면의 단계별 그림(모델 입력)에서 쓴 참고 사진을 확인할 수 있습니다.
+- **주의:** 2026-11-14 기준 FE 카드의 그림이 DB 스타일 이름과 맞지 않습니다(예: `style_17` 댄디컷 카드가 긴 웨이브, `style_21` 리젠트컷 카드가 올림머리). HairFastGAN은 카드 그림대로 그리므로 이 스타일들은 결과가 이름과 다릅니다. 카드를 고친 뒤 `--refresh-cards`로 다시 받거나, 스타일별 참고 사진을 `refs/shape/`에 넣습니다.
 - CPU에서 한 장에 약 15초(이 PC, Ryzen 7 9700X 8스레드), 적재 약 12초·RAM 약 15GB입니다. T4에서는 1~3초로 예상합니다(재 보지 않음).
 - `PAINT_MODEL`(klein)을 넣으면 `PAINT_ENGINE=auto`가 klein을 고릅니다. LoRA로 바꾸면 `requirements-*.txt`의 HairFastGAN 묶음과 `HAIRFAST_DIR`를 지웁니다.
 
@@ -148,7 +152,7 @@ BE DB(Azure SQL)의 카탈로그를 옮긴 파일입니다. 2026-11-14에 DB에�
 
 - 값은 BE DB의 `modelTag`와 글자까지 같아야 합니다(BE가 그 값을 보냅니다. 예: `chin-length hair`는 하이픈). 찾을 때 앞뒤 공백과 대소문자는 무시합니다.
 - 가능한 조합 = `shapes`(HairStyleLengthCurl) × `colors`. 목록에 없는 조합이 오면 422로 거절합니다. 조합을 하나씩 적는 `combos` 형식도 읽습니다(`prompt`를 적으면 그 글자를 씀).
-- Swagger 드롭다운·시험 묶음·시험 화면의 목록, HairFastGAN의 참고 사진(스타일 id)·색(`hexCode`)도 이 파일에서 옵니다.
+- Swagger 드롭다운·시험 묶음의 목록, HairFastGAN의 참고 사진(스타일 id)·색(`hexCode`)도 이 파일에서 옵니다.
 - **DB가 바뀌면** 아래 SQL 결과로 각 목록을 바꿉니다(BE의 조합 검사 `catalogService.resolveSelection`과 같은 조건). DB 방화벽에 내 IP가 없으면 포털에서 추가하거나 BE 담당에게 결과를 받습니다.
 
 ```sql
@@ -208,12 +212,12 @@ BE처럼 내 PC와 서버의 설정 파일과 포트를 나눕니다. 두 파일
 
 | | 내 PC | Azure 추론 서버 |
 |---|---|---|
-| 설정 | `serving/local.env` (서버가 시작할 때 저절로 읽음) | `serving/server.env`에 기록 → 레포 Secret `ML_ENV`에 붙여 넣음 → 배포가 `--env-file`로 넣음 |
+| 설정 | `serving/local.env` (서버가 시작할 때 저절로 읽음) | `serving/server_v1.env`(HairFastGAN) 또는 `server_v2.env`(klein)에 기록 → 쓸 쪽을 레포 Secret `ML_ENV`에 붙여 넣음 → 배포가 `--env-file`로 넣음 |
 | 포트 (`PORT`) | **8001** | 8000 |
 | Swagger | http://localhost:8001/docs | SSH 터널을 열면 http://localhost:8000/docs |
 
 - 내 PC의 8000·3000은 SSH 터널이 Azure 추론 서버·BE에 붙을 때 씁니다(BE가 로컬에서 3001을 쓰는 것과 같은 이유).
-- `server.env`는 Secret에 넣은 값의 기록입니다. Secret은 저장하면 다시 볼 수 없으므로, 바꿀 때는 `server.env`를 고치고 통째로 다시 붙여 넣습니다. 서버 앱은 이 파일을 읽지 않습니다.
+- `server_v1.env`·`server_v2.env`는 Secret에 넣은 값의 기록입니다. Secret은 저장하면 다시 볼 수 없으므로, 바꿀 때는 파일을 고치고 통째로 다시 붙여 넣습니다. 서버 앱은 이 파일들을 읽지 않습니다.
 - 내 PC의 BE를 내 PC의 ML에 붙이려면 BE `local.env`의 `ML_URL`을 `http://127.0.0.1:8001`로 바꿉니다(지금 값 8000은 Azure 추론 서버).
 
 GPU가 없는 PC에서는 경계 모델과 HairFastGAN이 CPU로 돕니다(klein은 CPU로는 너무 느려서 쓰지 않습니다).
@@ -247,10 +251,10 @@ cd D:\projects\MS\VI\ML\serving
 ```
 
 - `python -m app`이 `local.env`의 `HOST`·`PORT`를 읽어 서버를 띄웁니다(Docker 이미지도 같은 명령으로 뜹니다). 이 PC에서만 접속되게 기본 주소는 `127.0.0.1`입니다.
-- 20초쯤 뒤 `/health`의 `state`가 `ready`, `painter.model`이 `hairfast`면 됩니다. http://localhost:8001/test (시험 화면) 또는 Swagger의 `/v1/transform`(드롭다운)·시험 묶음으로 시험합니다(1장).
+- 20초쯤 뒤 `/health`의 `state`가 `ready`, `painter.model`이 `hairfast`면 됩니다. Swagger(http://localhost:8001/docs)의 `/v1/transform`(드롭다운)·시험 묶음으로 시험합니다(1장).
 - HairFastGAN은 RAM을 약 14GB 씁니다. 이 PC에서 서버를 두 개(예: 내가 띄운 것과 시험용) 함께 띄우면 메모리가 모자라 6GB짜리 할당에서 멈춥니다.
 - 모델 패키지 없이 API만 띄우려면 `requirements.txt`만 설치하고 `local.env`의 경로와 `PAINT_ENGINE`을 비웁니다.
-- 세 서버를 함께 띄우는 `D:\projects\MS\VI\docker-compose.yml`은 ML을 스텁으로 빌드하고 8001(BE는 3001)로 엽니다(`WITH_GPU=0`, `local.env`·`server.env`는 이미지에 들어가지 않음).
+- 세 서버를 함께 띄우는 `D:\projects\MS\VI\docker-compose.yml`은 ML을 스텁으로 빌드하고 8001(BE는 3001)로 엽니다(`WITH_GPU=0`, `*.env`는 이미지에 들어가지 않음).
 - 이미지 빌드: `docker build -t vi-ml serving`(GPU, 약 7GB) / `docker build --build-arg WITH_GPU=0 -t vi-ml serving`(스텁).
 
 ## 8. 주의할 점
@@ -261,5 +265,4 @@ cd D:\projects\MS\VI\ML\serving
 - 가중치와 사진은 Git과 이미지에 넣지 않습니다. VM의 `/opt/vi/models`를 컨테이너의 `/models`로 연결해서 씁니다.
 - **HairFastGAN 라이선스:** 코드와 Hugging Face 저장소는 MIT입니다. 함께 받는 StyleGAN2(FFHQ)·ArcFace·SEAN 등의 가중치는 원래 출처의 비상업 조건이 있을 수 있어, 상업 서비스로 바꿀 때는 출처별로 다시 확인합니다.
 - **HairFastGAN 안의 작업 폴더:** 원본 코드가 상대 경로(`pretrained_models/...`)를 써서 HairFastGAN을 올릴 때 서버의 작업 폴더를 `HAIRFAST_DIR`로 옮깁니다. 서버의 다른 경로는 모두 절대 경로로 풀어 두어서 영향이 없습니다.
-- **경계 모델의 약점:** SegFormer는 흰 곱슬머리, 사진 위 끝에 닿은 머리 등을 놓칩니다. HairFastGAN의 기본 합성(`face`)에서는 정사각형 안이면 결과에 영향이 없고, 정사각형 밖에서는 놓친 머리가 메워지지 않고 남을 수 있습니다. 시험 결과의 ② 경계 추출에서 확인합니다.
-- **시험 화면의 그림:** 기장·컬 그림(`app/static/test/img`)은 FE `public/images/categories`를 작게 줄인 것입니다(약 90KB). FE 그림을 바꾸면 같이 바꿉니다. 스타일 카드는 HairFastGAN 참고 사진(`HAIRFAST_DIR/refs/shape`)을 그대로 보여 줘서, 화면에 보이는 카드가 곧 모델이 받는 모양 참고 사진입니다.
+- **경계 모델의 약점:** SegFormer는 흰 곱슬머리, 사진 위 끝에 닿은 머리 등을 놓칩니다. HairFastGAN의 기본 합성(`face`)에서는 정사각형 안이면 결과에 영향이 없고, 정사각형 밖에서는 놓친 머리가 메워지지 않고 남을 수 있습니다. 시험 묶음 표의 ② 경계 추출에서 확인합니다.

@@ -1,8 +1,9 @@
 """추론 서버 설정. 모든 값은 환경 변수에서 읽는다.
 
   내 PC: serving/local.env (깃에 안 올라감, PORT=8001)
-  서버:  serving/server.env 내용을 레포 Secret ML_ENV에 넣으면 배포가 docker --env-file로 넣는다 (PORT=8000)
-         server.env는 Secret에 넣은 값의 기록으로 내 PC에만 둔다 (서버 앱은 이 파일을 읽지 않음)
+  서버:  serving/server_v1.env(HairFastGAN) 또는 server_v2.env(klein) 내용을 레포 Secret ML_ENV에 넣으면
+         배포가 docker --env-file로 넣는다 (PORT=8000). 두 파일은 PAINT_ENGINE으로 갈린다.
+         Secret에 넣은 값의 기록으로 내 PC에만 둔다 (서버 앱은 이 파일들을 읽지 않음)
 
 모델 경로를 비워 두면 그 단계는 스텁으로 동작한다. 그래서 가중치가 없는 CI나 GPU가 없는 PC에서도 서버가 뜬다.
 키 이름과 설명은 .env.sample 에 같은 순서로 정리해 두었다.
@@ -76,7 +77,7 @@ class Settings:
     hairfast_dir: Path | None     # HairFastGAN 폴더 (tools/setup_hairfast.py가 만든 곳). LoRA가 나오기 전까지 임시로 쓴다
     hairfast_paste: str           # face(생성본 + 원본 얼굴) | hair(머리만 붙이기) | full(생성본 그대로). app/hairfast.py 맨 위
 
-    # 2-1. FLUX.2 klein 9B
+    # 2-1. FLUX.2 klein (9B·4B 모두 PAINT_MODEL 폴더대로. 임베딩 크기는 그 폴더의 text_encoder에서 읽는다)
     paint_model: Path | None      # diffusers 형식 폴더. 없으면 그리기를 스텁으로 한다
     paint_transformer: Path | None  # (선택) 따로 학습한 transformer 폴더·파일, fp8로 저장한 폴더
     paint_lora: Path | None       # (선택) LoRA 파일. 시작할 때 합친 뒤 fp8로 바꾼다

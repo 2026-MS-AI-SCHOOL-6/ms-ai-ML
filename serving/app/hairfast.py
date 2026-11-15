@@ -4,7 +4,6 @@ HairFastGAN은 글자 대신 참고 사진 두 장(모양·색)을 받아 머리
   모양: HAIRFAST_DIR/refs/shape/ 에서 스타일 id로 찾는다 (<id>__<기장id>__<컬id> → <id>__<기장id> → <id>, webp·png·jpg)
         기본으로 넣는 것은 앱 화면의 마네킹 카드라서, 기장·컬별 사진을 넣기 전에는 기장·컬 태그가 반영되지 않는다
   색:   모양 참고 사진의 머리를 DB hexCode 색으로 다시 칠한 것 (LAB 색 공간에서 밝기 결은 남기고 색만 옮김)
-  시험 화면(/test)의 고급 칸에서 참고 사진을 올리면 그것을 쓴다
 흐름: 얼굴 맞추기(dlib 68점, FFHQ 1024) → HairFastGAN → 원래 자리로 되돌리기 → 원본과 섞기 (HAIRFAST_PASTE)
   face(기본) 생성한 정사각형을 통째로 쓰고, 원본·생성본 모두 얼굴인 곳만 원본 픽셀을 쓴다.
              머리 경계는 SegFormer가 아니라 HairFastGAN이 정하므로 경계를 놓쳐도 머리가 잘리거나 남지 않는다
@@ -62,29 +61,53 @@ def ffhq_quad(lm: np.ndarray) -> np.ndarray:
     return np.stack([c - x - y, c - x + y, c + x + y, c + x - y]).astype(np.float64)
 
 
+def _padding(quad: np.ndarray, w: int, h: int) -> tuple[list[int] | None, float]:
+    """warp_quad가 사진 밖을 채울 폭 (왼·위·오른·아래, 채우지 않으면 None)과 사각형 한 변. FFHQ와 같은 규칙:
+    사각형이 사진 밖으로 나가면 네 변 모두 한 변의 30% 이상 채운다"""
+    qsize = float(np.hypot(*(quad[3] - quad[0])))
+    border = max(round(qsize * 0.1), 3)
+    lo, hi = np.floor(quad.min(0)).astype(int), np.ceil(quad.max(0)).astype(int)
+    pad = [max(-lo[0] + border, 0), max(-lo[1] + border, 0), max(hi[0] - w + border, 0), max(hi[1] - h + border, 0)]
+    if max(pad) <= border - 4:
+        return None, qsize
+    return [max(int(p), round(qsize * 0.3)) for p in pad], qsize
+
+
+def _pad_mask(pad: list[int], w: int, h: int) -> np.ndarray:
+    """채운 사진(h+위+아래, w+왼+오른)에서 바깥 끝 1 → 원래 사진 테두리 0 → 사진 안쪽은 음수 (FFHQ)"""
+    hh, ww = h + pad[1] + pad[3], w + pad[0] + pad[2]
+    yy, xx = np.ogrid[:hh, :ww]
+    return np.maximum(1.0 - np.minimum(xx / pad[0], (ww - 1 - xx) / pad[2]),
+                      1.0 - np.minimum(yy / pad[1], (hh - 1 - yy) / pad[3])).astype(np.float32)
+
+
 def warp_quad(img: Image.Image, quad: np.ndarray, size: int = SIZE) -> Image.Image:
     """사각형을 size×size로 펴서 자른다. 사진 밖은 FFHQ처럼 반사로 채우고 흐린다 (검은 테두리가 생기지 않게)"""
     import cv2
 
     arr = np.asarray(img.convert("RGB"), dtype=np.float32)
     h, w = arr.shape[:2]
-    qsize = np.hypot(*(quad[3] - quad[0]))
-    border = max(int(round(qsize * 0.1)), 3)
-    lo, hi = np.floor(quad.min(0)).astype(int), np.ceil(quad.max(0)).astype(int)
-    pad = [max(-lo[0] + border, 0), max(-lo[1] + border, 0), max(hi[0] - w + border, 0), max(hi[1] - h + border, 0)]
-    if max(pad) > border - 4:
-        pad = [max(p, int(round(qsize * 0.3))) for p in pad]  # 왼·위·오른·아래
+    pad, qsize = _padding(quad, w, h)
+    if pad is not None:
         arr = np.pad(arr, ((pad[1], pad[3]), (pad[0], pad[2]), (0, 0)), "reflect")
-        hh, ww = arr.shape[:2]
-        yy, xx = np.ogrid[:hh, :ww]
-        mask = np.maximum(1.0 - np.minimum(xx / pad[0], (ww - 1 - xx) / pad[2]),
-                          1.0 - np.minimum(yy / pad[1], (hh - 1 - yy) / pad[3]))[..., None].astype(np.float32)
+        mask = _pad_mask(pad, w, h)[..., None]
         blur = cv2.GaussianBlur(arr, (0, 0), qsize * 0.02)
         arr += (blur - arr) * np.clip(mask * 3.0 + 1.0, 0.0, 1.0)
         arr += (np.median(arr, axis=(0, 1)) - arr) * np.clip(mask, 0.0, 1.0)
         quad = quad + [pad[0], pad[1]]
     src = Image.fromarray(np.uint8(np.clip(np.rint(arr), 0, 255)))
     return src.transform((size, size), Image.QUAD, (quad + 0.5).flatten().tolist(), Image.BICUBIC)
+
+
+def edge_trust(quad: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """warp_quad가 원래 사진을 흐리지 않고 넣은 정도 (사진 크기, 0~1). 사진 밖을 채울 때는 테두리 안쪽(한 변의 10%)까지
+    흐리게 섞으므로, 그 근처의 생성본은 뿌옇거나 바깥 거울상이 번져 있다 (증명사진에서 어깨가 깎인 것처럼 보임)"""
+    w, h = size
+    pad, _ = _padding(quad, w, h)
+    if pad is None:
+        return np.ones((h, w), np.float32)
+    mask = _pad_mask(pad, w, h)[pad[1]:pad[1] + h, pad[0]:pad[0] + w]
+    return 1.0 - np.clip(mask * 3.0 + 1.0, 0.0, 1.0)
 
 
 def unwarp(result: Image.Image, quad: np.ndarray, out_size: tuple[int, int]) -> tuple[Image.Image, np.ndarray]:
@@ -162,47 +185,67 @@ def recolor(img: Image.Image, hexcode: str, hair: np.ndarray) -> Image.Image:
     return Image.fromarray(cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2RGB))
 
 
-def erase(img: Image.Image, hole: np.ndarray) -> Image.Image:
+def erase(img: Image.Image, hole: np.ndarray, source: np.ndarray | None = None) -> Image.Image:
     """hole을 둘레 색으로 메운다: 피라미드 push-pull (반씩 줄여 가며 아는 픽셀의 평균을 구하고, 키우면서 구멍만 채움).
-    정사각형 밖에 남는 옛 머리를 지울 때 쓴다. 큰 구멍도 줄무늬 없이 흐린 배경처럼 채운다
-    (OpenCV Telea는 큰 구멍에 줄무늬·다각형 얼룩이 생김)"""
+    줄일 때 넷 중 하나라도 아는 칸이면 그 단계에서는 다 아는 칸으로 친다(무게 4배, 최대 1). 그래서 가까운 둘레 색이
+    먼저 채워지고, 먼 곳(얼굴·옷)의 평균은 둘레에 아는 픽셀이 없을 때만 섞인다.
+    source: 메울 때 참고할 픽셀 (기본: 구멍 밖 전부). 정사각형 밖에 남는 옛 머리를 지울 때 쓴다.
+    큰 구멍도 줄무늬 없이 흐린 배경처럼 채운다 (OpenCV Telea는 큰 구멍에 줄무늬·다각형 얼룩이 생김)"""
     import cv2
 
-    if not hole.any():
+    known = ~hole if source is None else source & ~hole
+    if not hole.any() or not known.any():
         return img
     arr = np.asarray(img.convert("RGB"), dtype=np.float32)
-    known = (~hole).astype(np.float32)
-    levels = [(arr * known[..., None], known)]  # (아는 픽셀 값의 합, 아는 비율). 가장 촘촘한 단계부터
-    while min(levels[-1][1].shape) > 4:
-        a, w = levels[-1]
-        size = (max(1, a.shape[1] // 2), max(1, a.shape[0] // 2))
-        levels.append((cv2.resize(a, size, interpolation=cv2.INTER_AREA), cv2.resize(w, size, interpolation=cv2.INTER_AREA)))
-    a, w = levels[-1]
-    fill = np.broadcast_to(a.reshape(-1, 3).sum(0) / max(float(w.sum()), 1e-6), a.shape).astype(np.float32)
-    for part, ratio in reversed(levels):
-        up = cv2.resize(fill, (part.shape[1], part.shape[0]), interpolation=cv2.INTER_LINEAR)
-        mean = part / np.maximum(ratio, 1e-6)[..., None]
-        fill = mean * ratio[..., None] + up * (1 - ratio[..., None])  # 아는 비율만큼 이 단계 평균, 나머지는 한 단계 거친 값
+    value, weight = arr, known.astype(np.float32)
+    levels = [(value, weight)]  # (아는 픽셀의 평균 색, 무게 0~1). 가장 촘촘한 단계부터
+    while min(weight.shape) > 2:
+        size = (max(1, weight.shape[1] // 2), max(1, weight.shape[0] // 2))
+        total = cv2.resize(value * weight[..., None], size, interpolation=cv2.INTER_AREA)
+        share = cv2.resize(weight, size, interpolation=cv2.INTER_AREA)
+        value = total / np.maximum(share, 1e-6)[..., None]
+        weight = np.minimum(share * 4.0, 1.0)
+        levels.append((value, weight))
+    mean = arr[known].mean(0)  # 가장 거친 단계에서도 모르는 칸은 아는 픽셀 전체의 평균
+    fill = value * weight[..., None] + mean * (1 - weight[..., None])
+    for value, weight in reversed(levels[:-1]):
+        up = cv2.resize(fill, (weight.shape[1], weight.shape[0]), interpolation=cv2.INTER_LINEAR)
+        fill = value * weight[..., None] + up * (1 - weight[..., None])  # 아는 만큼 이 단계 색, 나머지는 한 단계 거친 값
     out = arr.copy()
     out[hole] = fill[hole]
     return Image.fromarray(np.uint8(np.clip(np.rint(out), 0, 255)))
 
 
-def compose(job: PaintJob, back: Image.Image, valid: np.ndarray, segmenter) -> dict[str, Image.Image]:
+def compose(job: PaintJob, back: Image.Image, valid: np.ndarray, segmenter,
+            quad: np.ndarray | None = None) -> dict[str, Image.Image]:
     """원래 자리로 되돌린 생성본(back)을 원본(job.work)과 섞는다 → {합성 방식: 사진}. 경계 모델이 없으면 full만.
-    픽셀 값은 512 기준이고 사진 크기에 맞춰 늘린다."""
+    quad는 얼굴 맞추기 사각형(사진 가장자리를 흐리게 채웠는지 보려고 쓴다). 픽셀 값은 512 기준이고 사진 크기에 맞춰 늘린다."""
     work = job.work
-    # 정사각형 테두리: 안쪽 8px부터 테두리까지 서서히 원본으로 (밖은 생성본이 없어서 원본)
-    edge = scaled_px(8, work)
+    # 정사각형 테두리: 안쪽 12px부터 테두리까지 서서히 원본으로 (밖은 생성본이 없어서 원본).
+    # 생성본의 맨 바깥 몇 줄이 스타일에 따라 회색으로 나와서, 8px이면 옅은 선이 남는다
+    edge = scaled_px(12, work)
     inside = soften(erode(valid, edge), edge / 2)
     if segmenter is None or getattr(segmenter, "name", "none") == "none":
         return {"full": blend(work, back, inside)}
     # 바탕: 옛 머리(14px 넓힘, 얼굴 제외)를 둘레 색으로 메운 원본. HairFastGAN은 FFHQ 정사각형 안만 그려서
     # 정수리·긴 머리가 정사각형 밖으로 나가면 그 부분의 옛 머리가 그대로 남는다 (떠 있는 머리 띠).
-    # 넓히는 것은 경계 모델이 머리 가장자리의 가는 띠를 놓치는 경우까지 덮으려는 것
+    # 넓히는 것은 경계 모델이 머리 가장자리의 가는 띠를 놓치는 경우까지 덮으려는 것.
+    # 메울 때 얼굴은 참고하지 않는다 (피부색이 섞이면 정수리 위에 누런 회색 띠가 남는다)
     old_zone = dilate(job.hair, scaled_px(14, work)) & ~job.face
-    base = erase(work, old_zone)
+    base = erase(work, old_zone, source=~dilate(job.face, scaled_px(2, work)))
     new = segmenter.predict(back)
+    # 사진 가장자리(턱 아래): 정사각형이 사진 밖으로 나가면 얼굴 맞추기가 바깥을 거울상으로 채우고 테두리 안쪽까지 흐리게
+    # 섞어서, 그 근처 생성본이 뿌옇게 번진다 (증명사진에서 어깨가 깎인 것처럼 보임). 그래서 턱 아래의 배경·옷은
+    # 가장자리로 갈수록 원본을 쓴다. 머리·얼굴 자리는 그대로 생성본 (새 머리가 끊기지 않게, 옛 머리는 메운 것이라).
+    # 턱 위에는 하지 않는다: 위쪽 끝은 머리가 닿는 곳이고, 경계 모델이 거기 닿은 머리를 자주 놓쳐서
+    # 배경으로 잘못 보고 원본 머리를 되살린다 (FE 자르기 창의 처음 위치 그대로 자른 사진에서 확인)
+    rows = np.where(job.face.any(1))[0]
+    if quad is not None and rows.size:
+        below = np.zeros(valid.shape, bool)
+        below[rows.max() + scaled_px(8, work):] = True
+        trust = 1.0 - (1.0 - edge_trust(quad, work.size)) * soften(below, scaled_px(8, work))
+        protect = soften(dilate(new.hair, scaled_px(4, work)) | old_zone | job.face, scaled_px(3, work))
+        inside = inside * np.maximum(trust, protect)
     out = {}
     # face: 원본과 생성본 모두 얼굴인 곳만 원본. 3px 깎아서 얼굴 안쪽(두 사진이 거의 같은 곳)에서 섞이게 한다.
     #       새 앞머리가 이마를 덮으면 생성본 쪽이 얼굴이 아니라서 앞머리가 그대로 나온다
@@ -313,7 +356,7 @@ class HairFastPainter:
         path = self.shape_path(style_id, length_id, curl_id)
         if path is None:
             raise MissingRef(f"모양 참고 사진이 없습니다: {self.refs / style_id}.webp "
-                             "(tools/setup_hairfast.py --cards 로 넣거나 시험 경로에서 shape_image를 올려 주세요)")
+                             "(tools/setup_hairfast.py --cards 로 넣거나 refs/shape/에 사진을 넣어 주세요)")
         if path not in self.cache:
             self.cache[path] = self._prepare(Image.open(path))
         img, kind = self.cache[path]
@@ -340,26 +383,15 @@ class HairFastPainter:
             self._aligned = (job.work_key, face, quad) if job.work_key is not None else None
 
         notes = []
-        path = None  # 참고 사진 폴더에서 고른 파일 (올린 사진이면 None → 캐시하지 않음)
-        if job.shape_ref is not None:
-            shape, shape_kind = self._prepare(job.shape_ref)
-            notes.append(f"모양 참고: 올린 사진 ({'얼굴 맞춤' if shape_kind == 'photo' else '얼굴 없음, 크기만 맞춤'})")
-        else:
-            shape, shape_kind, path = self._shape(style["id"], length["id"] if length else "", curl["id"] if curl else "")
-            notes.append(f"모양 참고: {path.name}")
-            if path.stem == style["id"]:
-                notes.append("기장·컬은 참고 사진대로 그려짐 (기장·컬별 참고 사진을 넣기 전까지 태그 미반영)")
-        if job.color_ref is not None:
-            colored, _ = self._prepare(job.color_ref)
-            notes.append("색 참고: 올린 사진")
-        else:
-            key = ("color", path, color["hexCode"])
-            colored = self.cache.get(key) if path else None
-            if colored is None:
-                colored = recolor(shape, color["hexCode"], self._hair(shape, shape_kind, segmenter))
-                if path:
-                    self.cache[key] = colored
-            notes.append(f"색 참고: 모양 참고 사진을 {color['hexCode']}({color.get('name', '')})로 칠함")
+        shape, shape_kind, path = self._shape(style["id"], length["id"] if length else "", curl["id"] if curl else "")
+        notes.append(f"모양 참고: {path.name}")
+        if path.stem == style["id"]:
+            notes.append("기장·컬은 참고 사진대로 그려짐 (기장·컬별 참고 사진을 넣기 전까지 태그 미반영)")
+        key = ("color", path, color["hexCode"])
+        colored = self.cache.get(key)
+        if colored is None:
+            colored = self.cache[key] = recolor(shape, color["hexCode"], self._hair(shape, shape_kind, segmenter))
+        notes.append(f"색 참고: 모양 참고 사진을 {color['hexCode']}({color.get('name', '')})로 칠함")
 
         with self.torch.inference_mode():
             out = self.model(TF.to_tensor(face), TF.to_tensor(shape), TF.to_tensor(colored))
@@ -367,7 +399,7 @@ class HairFastPainter:
 
         # 원래 자리로 되돌려 원본과 섞는다
         back, valid = unwarp(raw, quad, job.work.size)
-        variants = compose(job, back, valid, segmenter)
+        variants = compose(job, back, valid, segmenter, quad)
         paste = self.paste if self.paste in variants else "full"
         if paste != self.paste:
             notes.append(f"경계 모델이 없어 '{PASTES['full']}'로 합성 (설정: {PASTES[self.paste]})")

@@ -38,13 +38,14 @@ jobs:
           echo "POST /v1/infer -> $result"
           test "$result" = "200 image/jpeg"
 
-      - name: 추론 경로 확인 (/v1/transform에 사진과 태그를 보내 사진이 오는지, 태그가 헤더로 돌아오는지, 없는 조합은 422인지)
+      - name: 추론 경로 확인 (/v1/transform에 사진과 태그를 보내 512×512 사진이 오는지, 태그가 헤더로 돌아오는지, 없는 조합은 422인지)
         run: |
           tags=(-F "style=hush cut" -F "length=long hair" -F "curl=S-curl")   # serving/data/prompts.json(DB 카탈로그)에 있는 조합
           result=$(curl -s -D headers.txt -o out2.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
             "${tags[@]}" -F "color=ash brown hair" http://localhost:8000/v1/transform)
           echo "POST /v1/transform -> $result"
           test "$result" = "200 image/jpeg"
+          file out2.jpg | tee /dev/stderr | grep -q '512x512'   # FE처럼 512×512로 맞춰서 처리했는지 (보낸 사진은 320×240)
           grep -i '^x-' headers.txt
           grep -qi '^x-style: hush cut' headers.txt && grep -qi '^x-color: ash brown hair' headers.txt
           code=$(curl -s -o /dev/null -w '%{http_code}' -F "image=@test.jpg;type=image/jpeg" \
@@ -66,21 +67,6 @@ jobs:
           echo "POST /v1/test/colors (hush cut) -> $result ($(grep -i '^x-combos' headers.txt | tr -d '\r'))"
           test "$result" = "200 image/jpeg"
 
-      - name: 시험 화면 확인 (/test 화면·그림이 이미지에 들어갔는지, 목록·시험 경로가 응답하는지)
-        run: |
-          result=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' http://localhost:8000/test)
-          echo "GET /test -> $result"
-          test "$result" = "200 text/html; charset=utf-8"
-          result=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' http://localhost:8000/test/static/img/length/long.webp)
-          echo "GET /test/static/img/length/long.webp -> $result"
-          test "$result" = "200 image/webp"
-          curl -fs http://localhost:8000/v1/test/catalog | grep -q '"shapes"'
-          result=$(curl -s -o run.json -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
-            -F "style=hush cut" -F "length=long hair" -F "curl=S-curl" -F "color=ash brown hair" http://localhost:8000/v1/test/run)
-          echo "POST /v1/test/run -> $result"
-          test "$result" = "200 application/json"
-          grep -q '"result":"data:image/jpeg;base64,' run.json
-
       - name: 실패 시 서버 로그
         if: failure()
         run: docker logs ml || true
@@ -100,12 +86,20 @@ jobs:
 
       - name: 서버 설정 파일 (Secret ML_ENV)
         env:
-          ML_ENV: ${{ secrets.ML_ENV }}   # serving/server.env 내용 그대로 (PORT=8000, 모델 경로 등)
+          ML_ENV: ${{ secrets.ML_ENV }}   # serving/server_v1.env(HairFastGAN) 또는 server_v2.env(klein) 내용 그대로
         run: |
-          : "${ML_ENV:?레포 Secrets에 ML_ENV를 먼저 등록하세요 (내 PC의 serving/server.env 내용)}"
+          : "${ML_ENV:?레포 Secrets에 ML_ENV를 먼저 등록하세요 (내 PC의 serving/server_v1.env 또는 server_v2.env 내용)}"
           # 서버 값은 이미지가 아니라 실행할 때 env 파일로 넣는다 (BE·FE와 같은 방식)
           # 컨테이너가 만들어질 때 한 번 읽으므로 작업이 끝나면 지워지는 임시 폴더에 둔다
           umask 077 && printf '%s\n' "$ML_ENV" | tr -d '\r' > "$RUNNER_TEMP/ml.env"
+          # 그리기 모델: 서버(app/engine.py pick_engine)와 같은 규칙. 모델 준비·기다리는 시간이 이 값으로 갈린다
+          val() { grep -E "^$1=" "$RUNNER_TEMP/ml.env" | tail -n1 | cut -d= -f2- || true; }
+          engine=$(val PAINT_ENGINE)
+          if [ -z "$engine" ] || [ "$engine" = auto ]; then
+            if [ -n "$(val PAINT_MODEL)" ]; then engine=klein; elif [ -n "$(val HAIRFAST_DIR)" ]; then engine=hairfast; else engine=stub; fi
+          fi
+          echo "그리기 모델: $engine"
+          echo "ENGINE=$engine" >> "$GITHUB_ENV"
 
       - name: 이미지 빌드 (GPU VM이면 모델 패키지까지, 첫 빌드 10분 안팎)
         run: |
@@ -125,17 +119,40 @@ jobs:
             echo "::error::경계 모델 가중치가 VM에 없습니다: $(on_host "$seg") (T4 추론 서버 가이드 5-2의 scp로 올린 뒤 다시 실행)"
             exit 1
           fi
-          # 2) HairFastGAN: 코드·가중치는 처음에만 받고(이미 있으면 건너뜀), 스타일 카드는 FE에서 매번 새로 받는다
-          #    (FE 카드를 고치면 다음 배포에 따라감. 못 받은 카드는 전 것을 그대로 둔다)
-          hf=$(val HAIRFAST_DIR)
-          if [ -n "$hf" ]; then
+          writable() {
             if [ ! -w "$MODELS" ]; then
               echo "::error::$MODELS 폴더가 없거나 쓸 수 없습니다 (VM에서 sudo mkdir -p $MODELS && sudo chown -R 1000:1000 $MODELS)"
               exit 1
             fi
+          }
+          # 2) HairFastGAN (server_v1.env): 코드·가중치는 처음에만 받고(이미 있으면 건너뜀), 스타일 카드는 FE에서 매번 새로 받는다
+          #    (FE 카드를 고치면 다음 배포에 따라감. 못 받은 카드는 전 것을 그대로 둔다)
+          if [ "$ENGINE" = hairfast ]; then
+            writable
             cards=$(val HAIRFAST_CARDS)
             docker run --rm -v "$MODELS:/models" vi-ml python tools/setup_hairfast.py \
-              --dir "$hf" --cards "${cards:-http://172.16.0.6/images/styles/cards}" --refresh-cards
+              --dir "$(val HAIRFAST_DIR)" --cards "${cards:-http://172.16.0.6/images/styles/cards}" --refresh-cards
+          fi
+          # 3) klein (server_v2.env): 가중치는 Hugging Face 라이선스 동의·토큰이 필요해서 VM에 미리 받아 둔다 (serving/README 3-2)
+          #    임베딩 캐시 폴더는 여기서 만든다 (처음 시작 때 Qwen으로 만든 선택지 임베딩을 저장 → 다음 시작부터 Qwen 건너뜀)
+          if [ "$ENGINE" = klein ]; then
+            model=$(on_host "$(val PAINT_MODEL)")
+            if [ ! -f "$model/model_index.json" ]; then
+              echo "::error::klein 모델 폴더가 VM에 없습니다: $model (diffusers 형식 폴더를 먼저 받아 두세요, serving/README 3-2)"
+              exit 1
+            fi
+            for key in PAINT_LORA PAINT_TRANSFORMER; do
+              path=$(val "$key")
+              if [ -n "$path" ] && [ ! -e "$(on_host "$path")" ]; then
+                echo "::error::$key가 VM에 없습니다: $(on_host "$path")"
+                exit 1
+              fi
+            done
+            cache=$(val EMBED_CACHE_DIR)
+            if [ -n "$cache" ]; then
+              writable
+              mkdir -p "$(on_host "$cache")"
+            fi
           fi
           du -sh "$MODELS"/* 2>/dev/null || true
 
@@ -159,10 +176,13 @@ jobs:
           exit 1
 
       # 모델은 서버가 뜬 뒤 백그라운드에서 올린다 (그리기 모델 → 경계 모델). 다 올라올 때까지 기다린다
-      # HairFastGAN은 1분 안팎이라 최대 3분. klein으로 바꾸면 첫 시작에 Qwen 인코딩이 길어서 이 시간을 늘린다
-      - name: 모델 준비 확인 (최대 3분)
+      # HairFastGAN은 1분 안팎이라 최대 3분. klein은 첫 시작에 선택지 1,672개를 Qwen으로 인코딩해서 최대 60분
+      # (EMBED_CACHE_DIR에 캐시가 생긴 뒤로는 몇 분이면 끝나고, 준비되면 바로 다음으로 넘어간다)
+      - name: 모델 준비 확인 (HairFastGAN 최대 3분, klein 최대 60분)
         run: |
-          for i in $(seq 1 36); do
+          minutes=3
+          if [ "$ENGINE" = klein ]; then minutes=60; fi
+          for i in $(seq 1 $((minutes * 12))); do
             state=$(curl -fs http://localhost:8000/health | grep -o '"state":"[a-z]*"' | cut -d'"' -f4)
             case "$state" in
               ready) curl -s http://localhost:8000/health; echo; exit 0 ;;
@@ -170,6 +190,6 @@ jobs:
             esac
             sleep 5
           done
-          echo "3분 안에 모델이 준비되지 않았습니다"
+          echo "${minutes}분 안에 모델이 준비되지 않았습니다 (그리기 모델: $ENGINE)"
           docker logs --tail 80 vi-ml
           exit 1
