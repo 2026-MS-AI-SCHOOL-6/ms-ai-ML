@@ -4,5 +4,14 @@ __pycache__/
 venv/
 .env
 .env.*
-local.env
-server.env
+# local.env·server.env·server_v2.env 등 설정 기록은 이미지에 넣지 않는다 (서버 값은 실행할 때 --env-file)
+*.env
+.ruff_cache/
+# 가중치·캐시는 이미지에 넣지 않는다 (VM의 /opt/vi/models를 /models로 연결해서 쓴다)
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+models/
+cache/

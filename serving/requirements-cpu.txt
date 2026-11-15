@@ -1,0 +1,25 @@
+# 모델 패키지 (GPU 없는 내 PC에서 CPU로 확인할 때). T4·Docker는 requirements-gpu.txt
+#   pip install -r requirements.txt -r requirements-cpu.txt
+#   pip install --no-build-isolation https://github.com/openai/CLIP/archive/a1d071733d7111c9c014f024669f959182114e33.zip
+# 버전은 requirements-gpu.txt와 같게 둔다 (PyTorch만 CPU 빌드). 한쪽을 바꾸면 다른 쪽도 바꾼다
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.10.0+cpu
+torchvision==0.25.0+cpu
+transformers==5.22.0
+diffusers==0.42.1
+accelerate==1.15.0
+safetensors==0.8.0
+peft==0.21.2
+
+# HairFastGAN: LoRA가 나오기 전까지 쓰는 임시 그리기 모델 (tools/setup_hairfast.py). LoRA로 바꾸면 이 묶음은 지운다
+dlib-bin==20.0.1.post1
+scipy==1.18.1
+opencv-python-headless==5.0.0.93
+addict==2.4.0
+gdown==6.5.1
+ftfy==6.3.1
+regex==2026.11.9
+dill==0.4.1
+PyYAML==6.0.3
+# CLIP이 pkg_resources를 쓴다 (setuptools 81부터 빠짐)
+setuptools==78.1.0

@@ -1,4 +1,4 @@
-# 추론 서버(serving/) CI/CD: 이미지 빌드 → 헬스체크 → 추론 확인 → (master push·수동 실행 때) VM 배포
+# 추론 서버(serving/) CI/CD: 이미지 빌드 → 헬스체크 → 연결 테스트·추론·시험 경로 확인 → (master push·수동 실행 때) VM 배포
 name: CI/CD
 
 on:
@@ -17,8 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: 이미지 빌드
-        run: docker build -t ml-serving:ci serving
+      # GitHub 서버에는 GPU와 가중치가 없어서 모델 패키지 없이(WITH_GPU=0) 빌드하고 스텁으로 확인한다
+      - name: 이미지 빌드 (모델 패키지 없이)
+        run: docker build --build-arg WITH_GPU=0 -t ml-serving:ci serving
 
       - name: 헬스체크
         run: |
@@ -29,7 +30,7 @@ jobs:
           done
           exit 1
 
-      - name: 추론 확인 (테스트 이미지를 보내 도장 찍힌 사진이 오는지)
+      - name: 연결 테스트 확인 (/v1/infer에 테스트 이미지를 보내 도장 찍힌 사진이 오는지)
         run: |
           docker exec ml python -c "from PIL import Image; Image.new('RGB', (320, 240), 'white').save('/tmp/test.jpg')"
           docker cp ml:/tmp/test.jpg test.jpg
@@ -37,23 +38,115 @@ jobs:
           echo "POST /v1/infer -> $result"
           test "$result" = "200 image/jpeg"
 
+      - name: 추론 경로 확인 (/v1/transform에 사진과 태그를 보내 사진이 오는지, 태그가 헤더로 돌아오는지, 없는 조합은 422인지)
+        run: |
+          tags=(-F "style=hush cut" -F "length=long hair" -F "curl=S-curl")   # serving/data/prompts.json(DB 카탈로그)에 있는 조합
+          result=$(curl -s -D headers.txt -o out2.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
+            "${tags[@]}" -F "color=ash brown hair" http://localhost:8000/v1/transform)
+          echo "POST /v1/transform -> $result"
+          test "$result" = "200 image/jpeg"
+          grep -i '^x-' headers.txt
+          grep -qi '^x-style: hush cut' headers.txt && grep -qi '^x-color: ash brown hair' headers.txt
+          code=$(curl -s -o /dev/null -w '%{http_code}' -F "image=@test.jpg;type=image/jpeg" \
+            "${tags[@]}" -F "color=no-such-color" http://localhost:8000/v1/transform)
+          echo "POST /v1/transform (없는 조합) -> $code"
+          test "$code" = "422"
+
+      - name: 시험 묶음 확인 (사진 한 장 → 여러 조합을 한 장으로, Swagger 조합표 보조 스크립트)
+        run: |
+          curl -fs http://localhost:8000/docs | grep -q 'window.VI_SHAPES'
+          curl -fs -o /dev/null http://localhost:8000/docs/static/combos.js
+          echo "GET /docs -> 조합표·보조 스크립트 있음"
+          result=$(curl -s -D headers.txt -o styles.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
+            http://localhost:8000/v1/test/styles)
+          echo "POST /v1/test/styles -> $result ($(grep -i '^x-combos' headers.txt | tr -d '\r'))"
+          test "$result" = "200 image/jpeg"
+          result=$(curl -s -D headers.txt -o colors.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
+            -F "style=hush cut" http://localhost:8000/v1/test/colors)
+          echo "POST /v1/test/colors (hush cut) -> $result ($(grep -i '^x-combos' headers.txt | tr -d '\r'))"
+          test "$result" = "200 image/jpeg"
+
+      - name: 시험 화면 확인 (/test 화면·그림이 이미지에 들어갔는지, 목록·시험 경로가 응답하는지)
+        run: |
+          result=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' http://localhost:8000/test)
+          echo "GET /test -> $result"
+          test "$result" = "200 text/html; charset=utf-8"
+          result=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' http://localhost:8000/test/static/img/length/long.webp)
+          echo "GET /test/static/img/length/long.webp -> $result"
+          test "$result" = "200 image/webp"
+          curl -fs http://localhost:8000/v1/test/catalog | grep -q '"shapes"'
+          result=$(curl -s -o run.json -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
+            -F "style=hush cut" -F "length=long hair" -F "curl=S-curl" -F "color=ash brown hair" http://localhost:8000/v1/test/run)
+          echo "POST /v1/test/run -> $result"
+          test "$result" = "200 application/json"
+          grep -q '"result":"data:image/jpeg;base64,' run.json
+
       - name: 실패 시 서버 로그
         if: failure()
         run: docker logs ml || true
 
-  # CI가 통과하면 VM 러너가 빌드 → 컨테이너 교체 → 헬스체크 (PR과 다른 브랜치에서는 배포하지 않음)
+  # CI가 통과하면 VM 러너가 빌드 → 모델 준비 → 컨테이너 교체 → 헬스체크 → 모델 준비 확인 (PR과 다른 브랜치에서는 배포하지 않음)
+  # 첫 배포도 이것 한 번으로 끝난다: HairFastGAN 코드·가중치(약 7GB)는 모델 준비 단계가 처음에 받는다
+  # VM에 미리 있어야 하는 것: 러너(vi-ml), Docker·NVIDIA 드라이버·Container Toolkit(cloud-init-t4.yaml),
+  #                          경계 모델 가중치(/opt/vi/models/hairseg, 내 PC에서 scp), Secret ML_ENV
   deploy:
     needs: build-and-test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: [self-hosted, vi-ml]
+    env:
+      MODELS: /opt/vi/models   # VM의 모델 폴더 (컨테이너에서는 /models)
     steps:
       - uses: actions/checkout@v7
 
-      - name: 배포
+      - name: 서버 설정 파일 (Secret ML_ENV)
+        env:
+          ML_ENV: ${{ secrets.ML_ENV }}   # serving/server.env 내용 그대로 (PORT=8000, 모델 경로 등)
         run: |
-          docker build -t vi-ml serving
+          : "${ML_ENV:?레포 Secrets에 ML_ENV를 먼저 등록하세요 (내 PC의 serving/server.env 내용)}"
+          # 서버 값은 이미지가 아니라 실행할 때 env 파일로 넣는다 (BE·FE와 같은 방식)
+          # 컨테이너가 만들어질 때 한 번 읽으므로 작업이 끝나면 지워지는 임시 폴더에 둔다
+          umask 077 && printf '%s\n' "$ML_ENV" | tr -d '\r' > "$RUNNER_TEMP/ml.env"
+
+      - name: 이미지 빌드 (GPU VM이면 모델 패키지까지, 첫 빌드 10분 안팎)
+        run: |
+          # GPU VM이면 모델 패키지(PyTorch CUDA 등)까지 넣고 GPU를 붙인다. GPU가 없는 VM은 가벼운 스텁으로 띄운다
+          if nvidia-smi -L >/dev/null 2>&1; then gpu=1; else gpu=0; fi
+          echo "GPU=$gpu" >> "$GITHUB_ENV"
+          docker build --build-arg WITH_GPU=$gpu -t vi-ml serving
+
+      - name: 모델 준비 (처음 배포 때 받고, 이미 있으면 건너뜀)
+        run: |
+          env_file="$RUNNER_TEMP/ml.env"
+          val() { grep -E "^$1=" "$env_file" | tail -n1 | cut -d= -f2- || true; }   # 없는 키는 빈 값 (멈추지 않게)
+          on_host() { case "$1" in /models/*) echo "$MODELS${1#/models}" ;; *) echo "$1" ;; esac; }
+          # 1) 경계 모델 가중치는 내 PC에만 있어서 처음 한 번 scp로 올린다 (T4 추론 서버 가이드 5-2)
+          seg=$(val SEG_CHECKPOINT)
+          if [ -n "$seg" ] && [ ! -f "$(on_host "$seg")" ]; then
+            echo "::error::경계 모델 가중치가 VM에 없습니다: $(on_host "$seg") (T4 추론 서버 가이드 5-2의 scp로 올린 뒤 다시 실행)"
+            exit 1
+          fi
+          # 2) HairFastGAN: 코드·가중치는 처음에만 받고(이미 있으면 건너뜀), 스타일 카드는 FE에서 매번 새로 받는다
+          #    (FE 카드를 고치면 다음 배포에 따라감. 못 받은 카드는 전 것을 그대로 둔다)
+          hf=$(val HAIRFAST_DIR)
+          if [ -n "$hf" ]; then
+            if [ ! -w "$MODELS" ]; then
+              echo "::error::$MODELS 폴더가 없거나 쓸 수 없습니다 (VM에서 sudo mkdir -p $MODELS && sudo chown -R 1000:1000 $MODELS)"
+              exit 1
+            fi
+            cards=$(val HAIRFAST_CARDS)
+            docker run --rm -v "$MODELS:/models" vi-ml python tools/setup_hairfast.py \
+              --dir "$hf" --cards "${cards:-http://172.16.0.6/images/styles/cards}" --refresh-cards
+          fi
+          du -sh "$MODELS"/* 2>/dev/null || true
+
+      - name: 컨테이너 교체
+        run: |
+          run_args=""
+          [ "$GPU" = 1 ] && run_args="--gpus all"
+          # 가중치는 VM의 /opt/vi/models를 컨테이너의 /models로 (없으면 연결하지 않음)
+          [ -d "$MODELS" ] && run_args="$run_args -v $MODELS:/models"
           docker rm -f vi-ml 2>/dev/null || true
-          docker run -d --name vi-ml --restart unless-stopped -p 8000:8000 vi-ml
+          docker run -d --name vi-ml --restart unless-stopped --env-file "$RUNNER_TEMP/ml.env" $run_args -p 8000:8000 vi-ml
           docker image prune -f
 
       - name: 헬스체크
@@ -63,4 +156,19 @@ jobs:
             sleep 1
           done
           docker logs vi-ml
+          exit 1
+
+      # 모델은 서버가 뜬 뒤 백그라운드에서 올린다 (Qwen 인코딩 → 그리기 모델 → 경계 모델). 다 올라올 때까지 기다린다
+      - name: 모델 준비 확인 (최대 30분)
+        run: |
+          for i in $(seq 1 180); do
+            state=$(curl -fs http://localhost:8000/health | grep -o '"state":"[a-z]*"' | cut -d'"' -f4)
+            case "$state" in
+              ready) curl -s http://localhost:8000/health; echo; exit 0 ;;
+              error) curl -s http://localhost:8000/health; echo; docker logs --tail 80 vi-ml; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "30분 안에 모델이 준비되지 않았습니다"
+          docker logs --tail 80 vi-ml
           exit 1
