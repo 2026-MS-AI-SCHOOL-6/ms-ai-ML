@@ -1,7 +1,8 @@
 {
   "_설명": "BE DB(Azure SQL)의 카탈로그를 옮긴 것. 값은 BE가 보내는 modelTag와 글자까지 같아야 한다. 가능한 조합 = shapes(스타일·기장·컬, HairStyleLengthCurl) × colors. 바꾸는 법은 README 4장",
   "source": "Azure SQL miro, 2026-11-14 SELECT (isAvailable = 1인 행만)",
-  "template": "{style} hairstyle, {length}, {curl}, {color}",
+  "template": "Give this person this hairstyle: {style}, {length}, {curl}, {color}. Keep the face, clothes and background unchanged.",
+  "dye_template": "Change this person's hair color to {c}. Keep the hairstyle, face, clothes and background unchanged.",
   "styles": [
     {"id": "style_01", "name": "미스티펌", "modelTag": "misty perm"},
     {"id": "style_02", "name": "레이어드컷", "modelTag": "layered cut"},

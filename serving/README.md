@@ -1,6 +1,6 @@
 # ms-ai-ML 추론 서버 (serving)
 
-사진에서 머리카락을 오려내고(경계 모델), 고른 스타일 태그대로 새 머리를 그려(그리기 모델) 돌려주는 FastAPI 서버입니다. 경계 모델은 SegFormer-B5, 그리기 모델은 FLUX.2 klein 4B(LoRA 예정)를 쓸 예정이고, LoRA가 나오기 전까지는 HairFastGAN으로 대신 그립니다(3-3). 합성 연산은 세 가지입니다: 선택 모드(`/v1/transform`), 염색 모드(`/v1/dye`, 3-5), 참고 사진 모드(`/v1/reference`, v1·v2 모두 HairFastGAN, 3-4). 처음 요청은 `/v1/{연산}`, 재생성은 `/v1/{연산}/retry`로 보냅니다(3-6). 모델 경로를 넣기 전에는 그 단계가 스텁으로 동작해서, 가중치가 없어도 서버가 뜨고 API 모양은 그대로입니다.
+사진에서 머리카락을 오려내고(경계 모델), 고른 스타일 태그대로 새 머리를 그려(그리기 모델) 돌려주는 FastAPI 서버입니다. 경계 모델은 SegFormer-B5이고, 그리기 모델은 서버 설정 두 벌로 갈립니다. v2는 선택·염색을 FLUX.2 klein 4B 증류판 + 팀 LoRA(fp16)로, 참고 사진을 HairFastGAN으로 그립니다(3-2). v1은 세 연산 모두 HairFastGAN입니다(3-3). 합성 연산은 세 가지입니다: 선택 모드(`/v1/transform`), 염색 모드(`/v1/dye`, 3-5), 참고 사진 모드(`/v1/reference`, v1·v2 모두 HairFastGAN, 3-4). 처음 요청은 `/v1/{연산}`, 재생성은 `/v1/{연산}/retry`로 보냅니다(3-6). 모델 경로를 넣기 전에는 그 단계가 스텁으로 동작해서, 가중치가 없어도 서버가 뜨고 API 모양은 그대로입니다.
 
 ## 1. 경로
 
@@ -57,19 +57,19 @@ curl -o retry.jpg -F "image=@face.jpg;type=image/jpeg" -F "style=hush cut" -F "l
 
 1. 조합 JSON(`PROMPTS_FILE`, BE DB 카탈로그)을 읽습니다.
 2. 그리기 모델을 올립니다(`PAINT_ENGINE`, 기본 `auto`: `PAINT_MODEL`이 있으면 klein, `HAIRFAST_DIR`가 있으면 hairfast, 둘 다 없으면 stub).
-   - **klein:** Qwen3-8B(텍스트 인코더)만 먼저 올려 모든 조합의 글자를 한 번에 인코딩하고, 결과를 CPU RAM에 fp16으로 얼려 둡니다. 그다음 Qwen을 내리고, klein 9B transformer를 fp8로 저장하고 층마다 fp16으로 올려 계산하도록 붙입니다. VAE는 fp32입니다.
+   - **klein:** Qwen3-4B(텍스트 인코더)만 먼저 올려 선택 조합 1,672개와 염색 문장 19개를 한 번에 인코딩하고, 결과를 CPU RAM에 fp16으로 얼려 둡니다. 그다음 Qwen을 내리고 klein 4B transformer를 fp16으로 올립니다. 팀 LoRA는 CPU에서 fp16 가중치에 합친 뒤 GPU로 옮깁니다. VAE는 fp32입니다(3-2).
    - **hairfast:** HairFastGAN을 올립니다(3-3). 참고 사진·염색 모드도 이것으로 그립니다.
-   - klein이고 `HAIRFAST_DIR`가 있으면 참고 사진 모드용 HairFastGAN을 klein 다음에 올립니다(3-4). 염색 모드도 klein LoRA로 염색을 가르칠 때까지 이것으로 그립니다(3-5). 이것만 실패하면 태그 모드는 그대로 쓰고, 참고 사진·염색 모드만 503이 됩니다(`/health`의 `reference_error`).
+   - klein이고 `HAIRFAST_DIR`가 있으면 참고 사진 모드용 HairFastGAN을 klein 다음에 올립니다(3-4). 이것만 실패하면 선택·염색 모드는 그대로 쓰고, 참고 사진 모드만 503이 됩니다(`/health`의 `reference_error`).
 3. 경계 모델(SegFormer-B5)을 `SEG_DEVICE`(auto: GPU가 있으면 GPU, 없으면 CPU)에 올립니다.
 
 **요청마다 (`/v1/transform`)**
 
-- **klein:** 사진 → 작업 크기(긴 변 `PAINT_SIZE`) → 머리카락 찾기(좌우 뒤집기 TTA) → 머리 영역을 `HAIR_DILATE_PX`만큼 넓혀 `HAIR_FILL` 색으로 지우기 → 태그로 임베딩 찾기 → 머리를 지운 사진을 참고 사진으로 새로 그리기 → (선택) 바뀐 곳만 원본에 붙이기 → 원래 크기로.
+- **klein:** 사진 → 작업 크기(긴 변 `PAINT_SIZE`) → 머리카락·얼굴 찾기(좌우 뒤집기 TTA) → 학습과 같은 규칙으로 지우기(최장 길이 틀 ∪ 머리 15px − 눈썹~턱 얼굴 → 회색 128, 3-2) → 태그로 임베딩 찾기 → 지운 사진을 참고 사진으로 새로 그리기 → 그린 512×512를 그대로 돌려주기(`PASTE_BACK=0`).
 - **hairfast:** 사진 → 머리카락 찾기 → 얼굴 맞추기(FFHQ 1024) → 태그로 참고 사진 고르기 → HairFastGAN → 원래 자리로 되돌리기 → 원본과 섞기(`HAIRFAST_PASTE`, 기본 `face`: 생성한 정사각형을 통째로 쓰고 얼굴만 원본, 3-3) → 원래 크기로.
 
 **요청마다 (`/v1/reference`)** 얼굴 사진 → 머리카락 찾기 · 참고 사진 → 머리카락·얼굴 찾기 → 머리·얼굴만 남기고 흰색으로 칠하기 → HairFastGAN(얼굴, 오려낸 참고 사진을 모양·색 참고로) → 원래 자리로 되돌려 원본과 섞기(`HAIRFAST_PASTE`) → 원래 크기로.
 
-**요청마다 (`/v1/dye`)** 사진 → 머리카락 찾기 → 얼굴 맞추기(FFHQ 1024) → HairFastGAN(얼굴, 모양 참고 = 손님 사진 그대로, 색 참고 = 손님 머리를 hexCode로 칠한 사진) → 원래 자리로 되돌려 원본과 섞기(`HAIRFAST_PASTE`) → 원래 크기로.
+**요청마다 (`/v1/dye`)** klein(v2): 사진 → 머리카락 찾기(머리가 사진의 1% 미만이면 422) → 원본 사진 그대로 + 염색 문장으로 그리기 → 그린 512×512 그대로. HairFastGAN(v1): 사진 → 머리카락 찾기 → 얼굴 맞추기(FFHQ 1024) → HairFastGAN(얼굴, 모양 참고 = 손님 사진 그대로, 색 참고 = 손님 머리를 hexCode로 칠한 사진) → 원래 자리로 되돌려 원본과 섞기(`HAIRFAST_PASTE`) → 원래 크기로.
 
 GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE 워커도 기본으로 한 건씩 보냅니다(`WORKER_CONCURRENCY=1`).
 
@@ -82,12 +82,12 @@ GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE
 | 파일 | `PAINT_ENGINE` | 합성 | 꼭 넣을 값 |
 |---|---|---|---|
 | `server_v1.env` | `hairfast` | 태그 모드: 원본 사진 → HairFastGAN(스타일 카드·hexCode로 칠한 카드) → 원본과 섞기(3-3). 참고 사진·염색 모드도 같은 HairFastGAN(3-4, 3-5) | `HAIRFAST_DIR`, `HAIRFAST_PASTE=face` |
-| `server_v2.env` | `klein` | 태그 모드: SegFormer로 머리를 지운 사진 + 조합 글자 임베딩(시작할 때 1,672개를 RAM에 만들어 둠) → klein 4B + LoRA → 바뀐 곳만 원본에 붙이기. 참고 사진 모드는 함께 올린 HairFastGAN(3-4). 염색 모드도 klein LoRA로 염색을 가르칠 때까지 그 HairFastGAN(3-5) | `PAINT_MODEL`, `PAINT_LORA`, `EMBED_CACHE_DIR`, `PASTE_BACK=1`, 참고 사진 모드용 `HAIRFAST_DIR`·`HAIRFAST_PASTE` |
+| `server_v2.env` | `klein` | 선택 모드: 학습 규칙으로 지운 사진 + 조합 글자 임베딩 → klein 4B 증류판 + 팀 LoRA(fp16) → 그린 그림 그대로. 염색 모드: 원본 사진 + 염색 문장 → klein(3-5). 글자는 시작할 때 1,672 + 19개를 RAM에 만들어 둠. 참고 사진 모드는 함께 올린 HairFastGAN(3-4) | `PAINT_MODEL=/models/FLUX.2-klein-4B`, `PAINT_LORA`, `PAINT_STORAGE_DTYPE=float16`, `EMBED_CACHE_DIR`, `PASTE_BACK=0`, 참고 사진 모드용 `HAIRFAST_DIR`·`HAIRFAST_PASTE` |
 
-- 두 방식 모두 경계 모델(`SEG_CHECKPOINT`), Swagger의 FE 흉내(`app/mock.py`, 512×512), 조합 JSON, 시험 묶음, 참고 사진 모드(HairFastGAN)는 같이 씁니다. 바뀌는 것은 태그 모드의 그리기 모델과 섞는 법뿐입니다.
-- v2는 klein과 HairFastGAN을 둘 다 GPU에 올립니다. VI의 `HANDOVER_3model_serving.md` 측정으로는 ECC가 꺼진 T4(15.56GiB)에 들어갑니다. HairFastGAN을 평소 CPU RAM에 두고 참고 사진 요청 때만 GPU로 올리는 방식(같은 문서 5절 A)은 아직 정하지 않아 넣지 않았습니다.
-- klein은 첫 시작에 조합 글자를 Qwen으로 인코딩해서 오래 걸립니다(배포는 60분까지 기다림). `EMBED_CACHE_DIR`에 저장해 두면 다음 시작부터는 파일에서 바로 읽습니다.
-- `PASTE_BACK=0`이면 klein이 다시 그린 사진 전체(얼굴·배경 포함)를 돌려줍니다(서버 로그에 경고). 서비스에서는 1로 둡니다.
+- 두 방식 모두 경계 모델(`SEG_CHECKPOINT`), Swagger의 FE 흉내(`app/mock.py`, 512×512), 조합 JSON, 시험 묶음, 참고 사진 모드(HairFastGAN)는 같이 씁니다. 바뀌는 것은 선택·염색 모드의 그리기 모델, 지우는 규칙, 섞는 법입니다.
+- v2는 klein과 HairFastGAN을 둘 다 GPU에 올립니다. 평소 약 7.9GiB(klein fp16 7.53 + SegFormer 0.32, A100에서 T4 조건 흉내)에 HairFastGAN 5.13GiB가 더해지고, 세 모델이 있을 때 klein 단계 최대는 15.28GiB(VI의 `HANDOVER_3model_serving.md` 실측)라 ECC가 꺼진 T4(15.56GiB)에서만 들어갑니다. HairFastGAN을 평소 CPU RAM에 두고 참고 사진 요청 때만 GPU로 올리는 방식(같은 문서 5절 A)은 아직 정하지 않아 넣지 않았습니다.
+- klein은 첫 시작(또는 글자가 바뀐 뒤)에 글자 1,691개를 Qwen으로 인코딩해서 오래 걸립니다(T4 약 12분 추정: Qwen 약 8분 + klein·LoRA 약 2.5분 + HairFastGAN 1분. 배포는 20분까지 기다림). `EMBED_CACHE_DIR`에 저장해 두면 다음 시작부터는 파일에서 바로 읽습니다.
+- v2는 `PASTE_BACK=0`입니다(2026-11-16 결정). klein이 그린 512×512를 그대로 돌려주므로 얼굴·옷·배경도 klein이 다시 그린 것이고, 선택 모드에서는 지운 자리(사진의 32~48%)가 회색 스튜디오 배경처럼 그려집니다. `PASTE_BACK=1`이면 바뀐 곳만 원본에 붙입니다.
 
 ### 3-1. 경계 모델
 
@@ -99,27 +99,36 @@ GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE
 
 ### 3-2. 그리기 모델
 
-`PAINT_MODEL`에는 diffusers 형식의 FLUX.2 klein 9B 폴더를 둡니다(VAE·스케줄러·Qwen을 여기서 읽습니다). 4B도 같은 형식이면 폴더만 바꾸면 됩니다(임베딩 크기를 그 폴더의 `text_encoder` 설정에서 읽어서, 임베딩 RAM도 그만큼 줄어듭니다). 학습 결과는 형태에 따라 하나만 더 넣습니다.
+`PAINT_MODEL`에는 diffusers 형식의 FLUX.2 klein 4B **증류판** 폴더(`/models/FLUX.2-klein-4B`)를 둡니다(VAE·스케줄러·Qwen3-4B를 여기서 읽습니다). 팀 LoRA는 기본판(`FLUX.2-klein-base-4B`)으로 학습했지만 평가·서비스는 증류판에 붙여 4단계로 그립니다. 임베딩 크기는 그 폴더의 `text_encoder` 설정에서 읽습니다. 학습 결과는 형태에 따라 하나만 더 넣습니다.
 
 | 받은 것 | 설정 |
 |---|---|
-| LoRA 파일 | `PAINT_LORA=/models/<lora>.safetensors` (시작할 때 fp16에 합친 뒤 fp8로 바꿈) |
+| LoRA 파일 (지금: 팀 LoRA step-010000) | `PAINT_LORA=/models/hair-klein-lora.safetensors`, `PAINT_LORA_SCALE=1.0`. 시작할 때 CPU에서 fp16 가중치에 합친(fuse) 뒤 내리고 GPU로 옮깁니다. 파일 metadata의 r 128 · alpha 64로 diffusers가 0.5배로 붙여 학습과 같습니다(시작 로그 `LoRA …: r 128 · alpha 64`) |
 | 통째로 학습한 transformer (diffusers 폴더 또는 한 파일) | `PAINT_TRANSFORMER=/models/<폴더 또는 파일>` |
-| 위 둘 중 하나 + 빠른 시작 | `tools/save_fp8.py`로 fp8 폴더를 만들고 `PAINT_TRANSFORMER`에 그 폴더를 넣습니다 (디스크·적재 RAM 18GB → 9GB) |
+| (9B 때 방식) fp8 저장 | `PAINT_STORAGE_DTYPE=float8_e4m3fn`이면 fp8로 저장하고 층마다 계산 dtype으로 올려 계산합니다. `tools/save_fp8.py`로 fp8 폴더를 만들어 `PAINT_TRANSFORMER`에 넣을 수도 있습니다. 4B는 fp16으로 T4에 들어가서 쓰지 않습니다 |
 
-**학습 담당에게 꼭 받아서 맞출 값** (학습 때와 다르면 결과가 깨집니다)
+**학습 담당에게 받아서 맞춘 값** (팀 LoRA의 학습 조건. 다르면 LoRA가 학습한 대로 동작하지 않습니다. A100 `HANDOVER_ml_server_v2plus.md` 1-7)
 
-| 값 | 설정 | 지금 기본값 |
+| 값 | 설정 | 지금 값 |
 |---|---|---|
-| 머리를 지운 자리의 색 | `HAIR_FILL` | `127,127,127` (회색) |
-| 마스크를 넓힌 양 | `HAIR_DILATE_PX` | 8 (512 기준) |
-| 글자 형식 | 조합 JSON의 `template` | `{style} hairstyle, {length}, {curl}, {color}` (DB modelTag에 이미 `hair`가 붙어 있음. 예: `hush cut hairstyle, long hair, S-curl, ash brown hair`) |
-| 글자 토큰 수 (`max_sequence_length`) | `PROMPT_MAX_TOKENS` | 512 |
-| 단계 수·guidance | `PAINT_STEPS`, `PAINT_GUIDANCE` | 4, 1.0 (증류판 klein-9B). base판이면 학습 설정 (예: 50, 4.0) |
+| 선택 모드 입력 (지우기) | `app/service` (학습 키트 `inputs.py` · `erase_zones.npz`를 고치지 않고 그대로 씀) | (최장 길이 틀 ∪ 머리 15px) − 남길 얼굴 → 회색 128. 얼굴 상자는 SegFormer 얼굴을 눈썹~턱으로 보정(높이 ÷1.36, 너비 ÷1.16)하고 이마·귀는 지움 (dlib 안 씀). 얼굴이 사진의 0.5% 미만이면 422 |
+| 글자 형식 | 조합 JSON의 `template` | `Give this person this hairstyle: {style}, {length}, {curl}, {color}. Keep the face, clothes and background unchanged.` (modelTag에 이미 `hair`가 붙어 있어 그대로 넣음) |
+| 염색 글자 | 조합 JSON의 `dye_template` | `Change this person's hair color to {c}. Keep the hairstyle, face, clothes and background unchanged.` ({c} = 컬러 modelTag에서 끝의 ` hair`를 뗀 것. 예: `ash beige`) |
+| 글자 토큰 수 (`max_sequence_length`) | `PROMPT_MAX_TOKENS` | 512 (채팅 형식, Qwen3-4B 9·18·27층) |
+| 단계 수·guidance | `PAINT_STEPS`, `PAINT_GUIDANCE` | 4, 1.0 (증류판 klein 4B) |
 | 작업 해상도 | `PAINT_SIZE` | 512 |
-| klein 처음 요청의 씨앗 | `PAINT_SEED` | 0 (-1이면 매번 무작위. 재생성은 이 값과 상관없이 42 + `retry`, 3-6) |
+| 정밀도 | `PAINT_STORAGE_DTYPE`, `PAINT_COMPUTE_DTYPE` | fp16 저장 · fp16 계산 (VAE는 fp32) |
+| 되붙이기 | `PASTE_BACK` | 0 (그린 그림 그대로) |
+| klein 처음 요청의 씨앗 | `PAINT_SEED` | 0, CPU 난수(`torch.Generator("cpu")`, 기기가 달라도 같은 잡음). -1이면 매번 무작위. 재생성은 이 값과 상관없이 42 + `retry`(3-6) |
+| (klein 선택 모드는 쓰지 않음) | `HAIR_DILATE_PX`, `HAIR_FILL` | 8, `127,127,127`. 스텁 시험 그림·`PASTE_BACK=1`에만 씀 |
 
-### 3-3. LoRA가 나오기 전까지: HairFastGAN (`PAINT_ENGINE=hairfast`)
+- **기준 그림과 맞춰 보기:** A100 학습 세션이 넘긴 `reference_step-010000/<사진>__<요청>.jpg`와 견줍니다. VI `Learn/example`의 ex1~ex6을 `/v1/transform`(처음 요청, 씨앗 0)에 아래 세 요청으로 보내, 머리 모양·기장·앞머리·배경 톤이 같은지 봅니다(기기가 달라 화소까지 같지는 않음). 크게 다르면 입력 규칙 → 글자 틀 → LoRA 적용(세기·합치는 순서) → 정밀도·잡음 순으로 의심합니다.
+  - `very_short` = regular cut · very short hair · straight · black hair
+  - `bob` = bob cut · chin-length hair · C-curl · black hair
+  - `long` = one-length cut · long hair · straight · black hair
+- **저장본 바꾸기:** 학습이 이어서 도는 중이라 더 나은 저장본이 나오면 LoRA 파일만 바꿔 넣고 컨테이너를 다시 띄웁니다(기준 그림은 학습 세션이 다시 만듦).
+
+### 3-3. v1: HairFastGAN (`PAINT_ENGINE=hairfast`)
 
 [HairFastGAN](https://github.com/AIRI-Institute/HairFastGAN)(NeurIPS 2024, MIT)은 글자 대신 참고 사진 두 장(모양·색)을 받아 머리를 옮겨 그리는 모델입니다. 원본은 CUDA 전용이라 `tools/setup_hairfast.py`가 코드를 고정 커밋으로 받아 CPU·GPU 겸용으로 고치고(줄마다 `# [vi-cpu]` 표시), 추론 가중치(약 6.6GB)와 참고 사진을 받습니다. 코드와 가중치는 레포에 넣지 않습니다.
 
@@ -152,7 +161,7 @@ GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE
 - **주의:** 2026-11-14 기준 FE 카드의 그림이 DB 스타일 이름과 맞지 않습니다(예: `style_17` 댄디컷 카드가 긴 웨이브, `style_21` 리젠트컷 카드가 올림머리). HairFastGAN은 카드 그림대로 그리므로 이 스타일들은 결과가 이름과 다릅니다. 카드를 고친 뒤 `--refresh-cards`로 다시 받거나, 스타일별 참고 사진을 `refs/shape/`에 넣습니다.
 - **씨앗:** 원본 HairFastGAN은 부를 때마다 씨앗을 3407로 고정합니다(`utils/seed.py`). 처음 요청은 그대로 3407이고, 재생성만 42 + `retry`를 넘깁니다(3-6).
 - CPU에서 한 장에 약 15초(이 PC, Ryzen 7 9700X 8스레드), 적재 약 12초·RAM 약 15GB입니다. T4에서는 1~3초로 예상합니다(재 보지 않음).
-- `PAINT_MODEL`(klein)을 넣으면 `PAINT_ENGINE=auto`가 klein을 고릅니다. 참고 사진 모드(와 LoRA로 염색을 가르치기 전까지 염색 모드)가 HairFastGAN을 계속 쓰므로, LoRA로 바꿔도 HairFastGAN 묶음과 `HAIRFAST_DIR`는 둡니다(두 모드를 빼려면 `HAIRFAST_DIR`만 비웁니다).
+- `PAINT_MODEL`(klein)을 넣으면 `PAINT_ENGINE=auto`가 klein을 고릅니다. 참고 사진 모드가 HairFastGAN을 계속 쓰므로, klein으로 바꿔도 HairFastGAN 묶음과 `HAIRFAST_DIR`는 둡니다(참고 사진 모드를 빼려면 `HAIRFAST_DIR`만 비웁니다).
 
 ### 3-4. 참고 사진 모드 (`/v1/reference`, `/v1/reference/retry`, HairFastGAN)
 
@@ -175,7 +184,7 @@ GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE
 손님의 머리 모양은 그대로 두고 색만 바꾸는 모드입니다(FE 선택 화면의 "염색만"). 사진과 컬러(DB modelTag) 하나만 받습니다.
 
 - **v1(HairFastGAN):** 손님 사진을 모양 참고로, 손님 머리(SegFormer로 찾은 곳)를 그 컬러의 hexCode로 칠한 사진을 색 참고로 넘깁니다(`hairfast.run_dye`). 얼굴과 모양 참고가 같은 사진이라 HairFastGAN이 그 사진을 한 번만 계산합니다. 섞기는 3-3과 같습니다.
-- **v2(klein):** LoRA로 염색을 가르친 뒤 `KleinPainter.run_dye`를 붙이면 klein으로 바뀝니다(`engine._painter_for`). 그때까지는 참고 사진 모드용으로 함께 올린 HairFastGAN이 칠하고, `HAIRFAST_DIR`가 없으면 503입니다. 응답 헤더 `X-Models`로 어느 모델이 그렸는지 봅니다.
+- **v2(klein):** 원본 사진을 그대로 넣고 염색 문장(`dye_template`, 3-2)으로 그린 뒤, 그린 512×512를 그대로 돌려줍니다(`KleinPainter.run_dye`, `PASTE_BACK=0`). 팀 LoRA가 학습의 12%인 염색 쌍으로 배운 방식입니다. 응답 헤더 `X-Models`로 어느 모델이 그렸는지 봅니다.
 - **거절:** 컬러가 비었거나 목록에 없거나, 사진에서 머리카락이 사진의 1% 미만이면 422입니다. 경계 모델(`SEG_CHECKPOINT`)이 없으면 칠할 곳을 찾지 못해 503입니다.
 - HairFastGAN은 색 참고의 색감을 옮기는 방식이라 선명한 색일수록 hexCode보다 탁하게 나옵니다(2026-11-15 측정: 오렌지 목표 (210,105,30) → 결과 머리 평균 (167,96,54)).
 
@@ -184,18 +193,19 @@ GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE
 - 처음 요청은 `/v1/transform`·`/v1/dye`·`/v1/reference`로 보내고, 재시도할 때마다 같은 칸에 재시도 횟수 `retry`(BE가 셈)를 더해 `/v1/{연산}/retry`로 보냅니다. FE의 "동일 스타일 재생성"은 `/v1/transform/retry`입니다.
 - **처음 요청 (`/v1/{연산}`):** 그리는 모델의 기본 씨앗을 그대로 씁니다. HairFastGAN은 원본 기본값 3407(`utils/seed.py`), klein은 diffusers 파이프라인에 기본 씨앗이 없어(안 주면 매번 무작위) 서버가 `PAINT_SEED`(기본 0)로 고정합니다. `PAINT_SEED=-1`이면 매번 무작위이고, 그때도 쓴 값이 `X-Seed`에 나옵니다.
 - **재생성 (`/v1/{연산}/retry`):** 씨앗 = 42 + `retry`(없으면 0 → 42). 처음 요청과 씨앗이 달라서 그림도 다릅니다. 쓴 씨앗은 응답 헤더 `X-Seed`로 돌아옵니다.
-- **klein:** 씨앗이 그리기 잡음을 정해서 씨앗마다 다른 그림이 나옵니다.
+- **klein:** 씨앗이 그리기 잡음을 정해서 씨앗마다 다른 그림이 나옵니다. 잡음은 CPU 난수(`torch.Generator("cpu")`)라 T4·A100·CPU 어디서든 같은 씨앗이면 같은 잡음입니다(학습 키트 평가와 같음).
 - **HairFastGAN:** 씨앗은 StyleGAN·SEAN의 잡음에만 쓰여서, 머리 모양·색은 그대로이고 머리결 정도만 달라집니다.
 - **멱등:** 같은 사진·입력·씨앗이면 언제나 같은 그림입니다(바이트까지 같음). 같은 사진이 다시 오면 머리카락 찾기 결과를 다시 써서 그리기만 다시 합니다.
 - **시험 기록 (2026-11-16, CPU, 사용자 증명사진):** `/v1/infer`·세 연산·`/retry` 모두 같은 요청을 다시 보내면 바이트까지 같았고, 다른 요청을 사이에 끼워도 같았습니다. 처음 요청 `/v1/transform`(씨앗 3407)은 재생성 기능을 넣기 전 결과와 픽셀까지 같았습니다. HairFastGAN에서 처음 요청과 재생성(42)의 차이는 픽셀 평균 3.5(0~255), 10 넘게 다른 픽셀 9%로 머리 모양·색은 같고 머리결만 달랐습니다(염색 2.9·9%, 참고 사진 6.6·17%). 작은 무작위 klein은 씨앗 0과 42의 그림이 완전히 달랐습니다(평균 58.6, 97%).
 
 ## 4. 조합 JSON (`data/prompts.json`)
 
-BE DB(Azure SQL)의 카탈로그를 옮긴 파일입니다. 2026-11-14에 DB에서 읽기 전용으로 뽑아 넣었습니다: 스타일 29개(비활성 `style_18` 제외)·기장 5·컬 4·컬러 19, 스타일·기장·컬 조합 88개 → 조합 88 × 19 = **1,672개**.
+BE DB(Azure SQL)의 카탈로그를 옮긴 파일입니다. 2026-11-14에 DB에서 읽기 전용으로 뽑아 넣었습니다: 스타일 29개(비활성 `style_18` 제외)·기장 5·컬 4·컬러 19, 스타일·기장·컬 조합 88개 → 조합 88 × 19 = **1,672개**. 염색 글자는 컬러마다 하나라 19개입니다. `template`·`dye_template`은 DB에 없는 값이라, SQL로 다시 뽑을 때도 이 두 줄을 그대로 넣습니다(팀 LoRA를 학습한 글자).
 
 ```json
 {
-  "template": "{style} hairstyle, {length}, {curl}, {color}",
+  "template": "Give this person this hairstyle: {style}, {length}, {curl}, {color}. Keep the face, clothes and background unchanged.",
+  "dye_template": "Change this person's hair color to {c}. Keep the hairstyle, face, clothes and background unchanged.",
   "styles": [{"id": "style_07", "name": "허쉬컷", "modelTag": "hush cut"}, ...],
   "lengths": [{"id": "LONG", "name": "롱", "modelTag": "long hair"}, ...],
   "curls": [{"id": "S_CURL", "name": "S컬", "modelTag": "S-curl"}, ...],
@@ -223,7 +233,7 @@ WHERE slc.isAvailable = 1 AND sl.isAvailable = 1 AND hs.isAvailable = 1 AND hl.i
 ORDER BY hs.sortOrder, hl.sortOrder, hc.sortOrder FOR JSON PATH;
 ```
 
-klein에서는 조합 하나의 임베딩이 512토큰 × 12,288차원(Qwen3-8B 4,096 × 층 3개) × fp16 = **12MB**라서, 지금 1,672개면 RAM **약 19.6GB**가 필요합니다(VI의 `T4 추론 서버 가이드.md` 1장의 VM 표). LoRA 학습 때 `max_sequence_length`를 줄이면 그만큼 줄어듭니다. 서버는 시작할 때 필요한 RAM을 계산해서, 모자라면 모델 적재를 멈추고 이유를 `/health`의 `error`에 적습니다(서버는 떠 있고 `/v1/transform`만 503).
+klein 4B에서는 글자 하나의 임베딩이 512토큰 × 7,680차원(Qwen3-4B 2,560 × 층 3개) × fp16 = **7.5MB**라서, 선택 1,672 + 염색 19 = 1,691개면 RAM **약 12.4GiB**가 필요합니다. `max_sequence_length`를 줄이면 그만큼 줄지만 학습과 같아야 해서 512로 둡니다. 서버는 시작할 때 필요한 RAM을 계산해서, 모자라면 모델 적재를 멈추고 이유를 `/health`의 `error`에 적습니다(서버는 떠 있고 `/v1/transform`만 503).
 
 `EMBED_CACHE_DIR`를 넣으면 인코딩 결과를 파일로 저장해서, 조합·설정·Qwen이 그대로인 다음 시작부터는 Qwen을 건너뛰고 파일에서 RAM으로 바로 읽습니다. master에 merge할 때마다 다시 배포되므로 켜 두는 것을 권합니다.
 
@@ -231,14 +241,15 @@ klein에서는 조합 하나의 임베딩이 512토큰 × 12,288차원(Qwen3-8B 
 
 | 부분 | 어디에 | 크기 | 비고 |
 |---|---|---|---|
-| Qwen3-8B (시작할 때만) | GPU + 모자라는 층은 CPU RAM | fp16 16.4GB | 인코딩이 끝나면 내림. 가중치를 줄이지 않아 정확하고, 한 번만 하므로 느려도 됨 |
-| 글자 임베딩 | CPU RAM | 조합당 12MB | 요청마다 1개만 GPU로 (12MB) |
-| klein 9B transformer | GPU | fp8 약 9.1GB | 층마다 fp16으로 올려 계산 |
-| VAE | GPU | fp32 0.3GB | |
-| 계산 중 메모리 (512×512) | GPU | 약 2~3GB (추정) | 참고 사진 토큰이 더해져 그림 토큰이 2배 |
-| SegFormer-B5 | GPU 또는 CPU | GPU 약 0.5~1GB / CPU RAM 1.2GB | 6장 |
+| Qwen3-4B (시작할 때만) | GPU | fp16 약 8GB | 인코딩이 끝나면 내림. 한 번만 하므로 느려도 됨 |
+| 글자 임베딩 | CPU RAM | 글자당 7.5MB (1,691개 12.4GiB) | 요청마다 1개만 GPU로 |
+| klein 4B transformer (팀 LoRA 합침) | GPU | fp16 7.22GiB | fp16 저장 · fp16 계산 |
+| VAE | GPU | fp32 0.31GiB | |
+| 계산 중 메모리 (512×512) | GPU | 참고 사진 VAE 인코딩 +0.62 / 그리기 +0.64 / VAE 디코딩 +0.75GiB | 참고 사진 토큰이 더해져 그림 토큰이 2배 |
+| SegFormer-B5 | GPU 또는 CPU | GPU 0.32GiB / CPU RAM 1.2GB | 6장 |
+| HairFastGAN (참고 사진 모드) | GPU | 5.13GiB | v2도 함께 상주 (요청 때만 올리는 A안은 아직 없음) |
 
-512×512 기준으로 GPU 합계는 약 12~13GB(추정)입니다. 1024로 올리면 계산 메모리가 3배 넘게 늘어 T4에서는 빠듯합니다. 서버 적재 중 RAM은 transformer 원본 크기(bf16 약 18GB, fp8 폴더면 9GB)만큼 잠깐 더 필요합니다.
+숫자는 A100에서 T4 조건을 흉내 내 잰 값입니다(VRAM 상한 15.56GiB, flash attention·TF32 끔, A100 `HANDOVER_ml_server_v2plus.md` 2절). HairFastGAN 없이 512×512 요청 중 최대는 8.62GiB(실사용), 캐시 포함 10.03GiB이고, inf/NaN은 306장 중 0장이었습니다. HairFastGAN까지 상주하면 klein 단계 최대가 15.28GiB(VI `HANDOVER_3model_serving.md` 실측)라 ECC가 꺼진 T4에서만 들어갑니다. T4에서 다시 잽니다. 서버 적재 중 RAM은 transformer 크기(fp16 7.22GiB)와 LoRA 합치기만큼 잠깐 더 필요합니다.
 
 ## 6. 경계 모델: GPU 상주 vs CPU 상주
 
@@ -314,7 +325,7 @@ cd D:\projects\MS\VI\ML\serving
 ## 8. 주의할 점
 
 - **T4에서의 fp16:** T4는 bf16을 하드웨어로 지원하지 않아 fp16으로 계산합니다. bf16으로 학습한 모델은 fp16에서 숫자가 넘칠 수 있어서, 서버가 결과를 검사하고 넘치면 500과 함께 `PAINT_COMPUTE_DTYPE=float32`(또는 Qwen은 `TEXT_COMPUTE_DTYPE=float32`)를 안내합니다. 모델이 오면 먼저 확인합니다.
-- **가중치 받기:** `black-forest-labs/FLUX.2-klein-9B`는 Hugging Face에서 라이선스에 동의해야 받을 수 있고(토큰 필요), 비상업 라이선스(FLUX Non-Commercial)입니다. 컨테이너는 `HF_HUB_OFFLINE=1`이라 VM에 미리 받은 폴더만 읽습니다.
+- **가중치 받기:** `black-forest-labs/FLUX.2-klein-4B`(증류판)를 diffusers 형식으로 VM의 `/opt/vi/models/FLUX.2-klein-4B`에 미리 받아 둡니다. 라이선스와 받기 조건은 Hugging Face 모델 카드에서 확인합니다. 팀 LoRA는 `/opt/vi/models/hair-klein-lora.safetensors`이고, 받은 묶음의 `SHA256SUMS`와 같은지 확인합니다. 컨테이너는 `HF_HUB_OFFLINE=1`이라 VM에 미리 받은 폴더만 읽습니다.
 - **BE 연결:** BE의 합성 요청(`BE/src/services/imageService.js`)은 지금 `/v1/infer`(도장)로 갑니다. 실제 합성으로 바꾸려면 그 주소를 `/v1/transform`으로 바꿉니다. 연결 테스트(`/api/upload`)는 `/v1/infer` 그대로 둡니다.
 - 가중치와 사진은 Git과 이미지에 넣지 않습니다. VM의 `/opt/vi/models`를 컨테이너의 `/models`로 연결해서 씁니다.
 - **HairFastGAN 라이선스:** 코드와 Hugging Face 저장소는 MIT입니다. 함께 받는 StyleGAN2(FFHQ)·ArcFace·SEAN 등의 가중치는 원래 출처의 비상업 조건이 있을 수 있어, 상업 서비스로 바꿀 때는 출처별로 다시 확인합니다.

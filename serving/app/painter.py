@@ -1,10 +1,14 @@
-"""그리기 모델: FLUX.2 klein 9B 또는 4B (diffusers Flux2KleinPipeline, PAINT_MODEL 폴더대로).
+"""그리기 모델: FLUX.2 klein 4B 증류판 + 팀 LoRA (diffusers Flux2KleinPipeline, PAINT_MODEL 폴더대로).
 
-- transformer: fp8(float8_e4m3fn)로 저장하고, 층마다 계산할 때만 fp16으로 올려 계산한다 (diffusers layerwise casting).
-  T4는 bf16을 하드웨어로 지원하지 않아 계산은 fp16으로 한다.
+- transformer: PAINT_STORAGE_DTYPE(기본 fp16)로 저장하고 PAINT_COMPUTE_DTYPE(기본 fp16)로 계산한다. 4B는 fp16으로 T4에 들어간다
+  (A100에서 T4 조건 흉내: 상주 7.85GiB, 요청 중 최대 10.03GiB, inf/NaN 0/306장. HANDOVER_ml_server_v2plus.md 2절).
+  둘이 다르면(fp8 저장 등) 층마다 계산 dtype으로 올려 계산한다 (diffusers layerwise casting). T4는 bf16이 없어 계산은 fp16.
+- LoRA는 CPU에서 fp16 가중치에 합친(fuse) 뒤 내리고(unload) GPU로 옮긴다. 세기 1.0 (파일 metadata r 128 · alpha 64 → 0.5배).
 - 글자 임베딩은 prompts.py가 미리 만들어 RAM에 얼려 둔 것을 받는다. 그래서 파이프라인에 Qwen(text_encoder)을 붙이지 않는다.
 - VAE는 fp32로 둔다 (168MB라 작고, fp16 VAE는 숫자가 넘칠 수 있다).
-- 머리를 지운 사진을 참고 사진(image=)으로 넣고, 같은 크기로 새로 그린다.
+- 선택 모드: 학습과 같은 규칙으로 지운 사진(회색 128, app/service)을 참고 사진(image=)으로 넣고 같은 크기로 새로 그린다.
+  염색 모드: 원본 사진을 그대로 넣고 염색 문장으로 그린다. 두 모드 모두 그린 그림을 그대로 돌려준다 (PASTE_BACK=0).
+- 잡음은 CPU 난수(torch.Generator("cpu")): 학습 키트 평가와 같아서 기기가 달라도 같은 씨앗이면 같은 잡음이다.
 """
 
 import logging
@@ -32,8 +36,8 @@ class PaintError(RuntimeError):
 class PaintJob:
     """그리기 모델에 넘기는 것 (작업 크기 기준). 모델마다 필요한 것만 쓴다"""
 
-    work: Image.Image             # 사진 (klein: 쓰지 않음, HairFastGAN: 이 사진의 얼굴을 맞춰 넣음)
-    hairless: Image.Image         # 머리카락을 지운 사진 (klein 입력)
+    work: Image.Image             # 사진 (klein: 염색 모드 입력, HairFastGAN: 이 사진의 얼굴을 맞춰 넣음)
+    hairless: Image.Image         # 머리카락을 지운 사진 (klein 선택 모드 입력: 학습과 같은 규칙, 회색 128)
     hair: np.ndarray              # SegFormer가 찾은 머리카락 (bool)
     face: np.ndarray              # SegFormer가 찾은 얼굴 (bool)
     tags: dict                    # style·length·curl·color modelTag
@@ -122,9 +126,18 @@ class KleinPainter:
         if self.device == "cpu":
             log.warning("CUDA를 쓸 수 없어 그리기 모델을 CPU에서 돌립니다 (시험용으로만)")
         self.compute_dtype = getattr(torch, s.paint_compute_dtype)
-        self.storage_dtype = torch.float8_e4m3fn
+        fp8 = torch.float8_e4m3fn
+        storage = getattr(torch, s.paint_storage_dtype, None)
+        if storage not in (torch.float16, torch.bfloat16, torch.float32, fp8):
+            raise PaintError(f"PAINT_STORAGE_DTYPE은 float16 | bfloat16 | float32 | float8_e4m3fn 중 하나여야 합니다 "
+                             f"(지금 값: {s.paint_storage_dtype})")
 
+        # 늘 계산 dtype으로 올리고(LoRA도 거기에 합침), 저장 dtype이 다르면 아래에서 layerwise casting으로 내린다.
+        # diffusers는 norm·임베딩 같은 층을 내리지 않고 그대로 두므로, 그 층은 계산 dtype이어야 한다
+        # (저장 dtype으로 올리면 그 층과 입력의 dtype이 달라 "expected m1 and m2 to have the same dtype"으로 멈춤).
+        # T4(fp16 저장 · fp16 계산)는 fp16으로 올려 fp16에 합치고 내리지 않는다
         transformer, is_fp8 = load_transformer(s.paint_model, s.paint_transformer, self.compute_dtype)
+        self.storage_dtype = fp8 if is_fp8 else storage  # tools/save_fp8.py로 저장한 폴더는 설정과 상관없이 fp8
         vae = AutoencoderKLFlux2.from_pretrained(str(s.paint_model / "vae"), dtype=torch.float32)
         # text_encoder·tokenizer는 올리지 않는다 (임베딩은 이미 RAM에 있다)
         pipe = Flux2KleinPipeline.from_pretrained(
@@ -133,18 +146,23 @@ class KleinPainter:
             if is_fp8:
                 raise PaintError("fp8로 저장한 transformer에는 LoRA를 붙일 수 없습니다. "
                                  "tools/save_fp8.py --lora 로 합쳐서 다시 저장하세요")
-            # fp16 가중치에 합친 다음 fp8로 바꾼다 (fp8에 바로 합치면 정밀도가 떨어진다)
+            # CPU에서 fp16 가중치에 합친 다음 내린다 (학습 쪽 검증과 같은 순서). 세기는 1.0: 파일 metadata의 r·alpha로
+            # diffusers가 alpha/r배로 붙인다 (팀 LoRA r 128 · alpha 64 → 0.5배, 학습과 같음)
             pipe.load_lora_weights(str(s.paint_lora), adapter_name="hair")
+            cfg = getattr(pipe.transformer, "peft_config", {}).get("hair")
+            if cfg is not None:
+                log.info("LoRA %s: r %s · alpha %s · 세기 %s", s.paint_lora.name, cfg.r, cfg.lora_alpha, s.paint_lora_scale)
             pipe.fuse_lora(lora_scale=s.paint_lora_scale)
             pipe.unload_lora_weights()
-        pipe.transformer.enable_layerwise_casting(storage_dtype=self.storage_dtype, compute_dtype=self.compute_dtype)
+        if self.storage_dtype != self.compute_dtype:  # 층마다 계산할 때만 계산 dtype으로 올린다
+            pipe.transformer.enable_layerwise_casting(storage_dtype=self.storage_dtype, compute_dtype=self.compute_dtype)
         pipe.to(self.device)
         pipe.set_progress_bar_config(disable=True)
 
         self.pipe = pipe
         self.steps, self.guidance = s.paint_steps, s.paint_guidance
         self.default_seed = s.paint_seed  # 처음 요청의 씨앗 (PAINT_SEED, 기본 0. -1이면 엔진이 매번 무작위로 뽑음)
-        # 증류판(klein-9B)은 CFG를 쓰지 않는다. base판에서 guidance > 1이면 빈 글자 임베딩을 같이 넣는다
+        # 증류판(klein 4B)은 CFG를 쓰지 않는다. base판에서 guidance > 1이면 빈 글자 임베딩을 같이 넣는다
         self.use_cfg = s.paint_guidance > 1 and not pipe.config.is_distilled
         self.lora = s.paint_lora.name if s.paint_lora else None
 
@@ -153,16 +171,21 @@ class KleinPainter:
                 "compute": str(self.compute_dtype).removeprefix("torch."), "device": self.device,
                 "steps": self.steps, "guidance": self.guidance, "cfg": self.use_cfg, "lora": self.lora}
 
-    # 염색 모드(run_dye)는 아직 없다: LoRA로 염색 태그를 가르친 뒤 붙인다. 그때까지 엔진이 HairFastGAN(참고 사진 모드용)으로 칠한다
-
     def run(self, job: PaintJob, segmenter=None) -> PaintOutput:
+        """선택 모드: 학습 규칙으로 지운 사진(job.hairless) + 조합 글자"""
         out = self.paint(job.hairless, job.prompt, job.embeds, job.negative, job.seed)
         return PaintOutput(out, model_input=job.hairless, raw=out)
+
+    def run_dye(self, job: PaintJob, segmenter=None) -> PaintOutput:
+        """염색 모드: 원본 사진 그대로 + 염색 문장 (팀 LoRA가 학습의 12%인 염색 쌍으로 배운 방식)"""
+        out = self.paint(job.work, job.prompt, job.embeds, job.negative, job.seed)
+        return PaintOutput(out, model_input=job.work, raw=out)
 
     def paint(self, image: Image.Image, prompt: str, embeds, negative, seed: int) -> Image.Image:
         torch = self.torch
         with torch.inference_mode():
-            generator = torch.Generator(self.device).manual_seed(seed)
+            # CPU 난수: 학습 키트 평가와 같아서 T4·A100·CPU 어디서든 같은 씨앗이면 같은 잡음 (diffusers가 GPU로 옮김)
+            generator = torch.Generator("cpu").manual_seed(seed)
             latents = self.pipe(
                 image=[image],
                 prompt_embeds=embeds.to(self.device, self.compute_dtype),

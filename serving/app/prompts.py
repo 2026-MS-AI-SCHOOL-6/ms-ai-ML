@@ -1,7 +1,8 @@
 """태그(style·length·curl·color) → 글자(프롬프트) → Qwen 임베딩.
 
 서버 안 JSON(PROMPTS_FILE)에 가능한 조합을 모두 적어 두면, 시작할 때 아래 순서로 준비한다.
-  1) JSON을 읽어 조합마다 글자를 만든다
+  1) JSON을 읽어 조합마다 글자를 만든다 (선택 모드: template, 염색 모드: 컬러마다 dye_template)
+     두 틀은 팀 LoRA를 학습한 글자와 한 글자도 다르면 안 된다 (A100 키트 vocab, HANDOVER_ml_server_v2plus.md 1-2·1-5)
   2) Qwen(텍스트 인코더)만 먼저 올려 모든 글자를 한 번에 인코딩한다
   3) 결과를 CPU RAM에 얼려 두고(fp16), Qwen은 내려서 VRAM·RAM을 돌려준다
   4) 그다음 그리기 모델을 올린다 (engine.py)
@@ -20,8 +21,12 @@ log = logging.getLogger("ml")
 
 TAGS = ("style", "length", "curl", "color")
 KINDS = {"style": "styles", "length": "lengths", "curl": "curls", "color": "colors"}  # 태그 → JSON의 카탈로그 목록
-# DB modelTag가 이미 'long hair', 'ash brown hair'처럼 hair까지 붙어 있어 그대로 잇는다. JSON의 template으로 바꾼다
-DEFAULT_TEMPLATE = "{style} hairstyle, {length}, {curl}, {color}"
+# 팀 LoRA를 학습한 틀 (JSON의 template이 없을 때). DB modelTag가 이미 'long hair', 'ash brown hair'처럼 hair까지 붙어 있어 그대로 넣는다
+DEFAULT_TEMPLATE = ("Give this person this hairstyle: {style}, {length}, {curl}, {color}. "
+                    "Keep the face, clothes and background unchanged.")
+# 염색 모드 글자 (JSON의 dye_template이 없을 때). {c} = 컬러 modelTag에서 끝의 " hair"를 뗀 것 (예: ash beige)
+DEFAULT_DYE_TEMPLATE = "Change this person's hair color to {c}. Keep the hairstyle, face, clothes and background unchanged."
+DYE = "dye"  # 염색 글자의 찾기 열쇠 맨 앞 (조합 열쇠와 겹치지 않게)
 # diffusers Flux2KleinPipeline의 text_encoder_out_layers 기본값. 이 층들의 출력을 이어 붙여 임베딩을 만든다
 TEXT_LAYERS = (9, 18, 27)
 GiB = 1024**3
@@ -33,13 +38,26 @@ class PromptError(ValueError):
 
 @dataclass(frozen=True)
 class Prompt:
-    key: tuple[str, str, str, str]  # 찾기용 (앞뒤 공백 제거·연속 공백 하나로·대소문자 무시)
-    tags: dict[str, str]            # JSON에 적힌 그대로
-    text: str                       # Qwen에 넣을 글자
+    key: tuple[str, ...]  # 찾기용 (앞뒤 공백 제거·연속 공백 하나로·대소문자 무시). 조합은 태그 4개, 염색은 ("dye", 컬러)
+    tags: dict[str, str]  # JSON에 적힌 그대로
+    text: str             # Qwen에 넣을 글자
+
+
+def _norm(value) -> str:
+    return " ".join(str(value).split()).casefold()
 
 
 def make_key(tags: dict) -> tuple[str, str, str, str]:
-    return tuple(" ".join(str(tags[t]).split()).casefold() for t in TAGS)
+    return tuple(_norm(tags[t]) for t in TAGS)
+
+
+def dye_key(color: str) -> tuple[str, str]:
+    return DYE, _norm(color)
+
+
+def dye_name(model_tag: str) -> str:
+    """염색 글자의 {c}: 컬러 modelTag에서 끝의 " hair"를 뗀 것 (black hair → black). 학습 키트와 같은 규칙"""
+    return str(model_tag).strip().removesuffix(" hair")
 
 
 def render(tags: dict, template: str = DEFAULT_TEMPLATE) -> str:
@@ -108,10 +126,25 @@ def load_prompts(path: Path) -> list[Prompt]:
     return prompts
 
 
-class PromptBank:
-    """조합 → 글자와 미리 인코딩한 임베딩.
+def load_dye_prompts(path: Path) -> list[Prompt]:
+    """염색 모드 글자: 카탈로그 컬러마다 dye_template (JSON에 없으면 DEFAULT_DYE_TEMPLATE). 컬러 목록이 없으면 빈 목록"""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    template = data.get("dye_template", DEFAULT_DYE_TEMPLATE)
+    prompts, seen = [], set()
+    for col in data.get("colors", []):
+        tag = str(col.get("modelTag") or "").strip()
+        if not tag or dye_key(tag) in seen:
+            continue
+        seen.add(dye_key(tag))
+        prompts.append(Prompt(dye_key(tag), {"color": tag}, template.format(c=dye_name(tag))))
+    return prompts
 
-    embeds: (조합 수 + 1, 토큰 수, 차원) fp16 CPU 텐서. 0번은 빈 글자(CFG의 negative), i번 조합은 i + 1번.
+
+class PromptBank:
+    """조합·염색 컬러 → 글자와 미리 인코딩한 임베딩.
+
+    embeds: (글자 수 + 1, 토큰 수, 차원) fp16 CPU 텐서. 0번은 빈 글자(CFG의 negative), i번 글자는 i + 1번.
+    글자는 선택 모드 조합(find)과 염색 모드 컬러(find_dye)를 한 목록에 둔다.
     """
 
     def __init__(self, prompts: list[Prompt], embeds=None, source: str = "none"):
@@ -125,6 +158,9 @@ class PromptBank:
 
     def find(self, tags: dict) -> int | None:
         return self._index.get(make_key(tags))
+
+    def find_dye(self, color: str) -> int | None:
+        return self._index.get(dye_key(color))
 
     def prompt_embeds(self, i: int):
         return self.embeds[i + 1 : i + 2]
@@ -275,7 +311,7 @@ def build_bank(prompts: list[Prompt], model_dir: Path, max_tokens: int, compute_
     dim = embed_dim(model_dir)
     need = len(texts) * max_tokens * dim * 2
     avail = _mem_available()
-    log.info("조합 %d개 × %d토큰 × %d차원 fp16 = RAM %.1fGB", len(prompts), max_tokens, dim, need / GiB)
+    log.info("글자 %d개(조합·염색) × %d토큰 × %d차원 fp16 = RAM %.1fGB", len(prompts), max_tokens, dim, need / GiB)
     if avail is not None and need + ram_reserve > avail:
         raise MemoryError(
             f"임베딩 {need / GiB:.1f}GB + 그리기 모델 적재 {ram_reserve / GiB:.1f}GB가 사용 가능 RAM "
