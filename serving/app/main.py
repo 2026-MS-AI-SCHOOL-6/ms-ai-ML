@@ -245,7 +245,17 @@ def infer(image: Annotated[UploadFile, File(description="사진 파일")]):
 PHOTO_DOC = ("사진 파일. FE처럼 정사각형 512×512 JPEG로 맞춘 뒤 처리한다 "
              "(자르지 않고 짧은 쪽을 가장자리 픽셀로 채워 정사각형으로. 이미 512×512 JPEG면 그대로)")
 TIME_DOC = {"X-Elapsed-Ms": {"description": "처리 시간", "schema": {"type": "string"}},
-            "X-Models": {"description": "쓴 모델", "schema": {"type": "string"}}}
+            "X-Models": {"description": "쓴 모델", "schema": {"type": "string"}},
+            "X-Memory": {"description": "그린 직후 메모리 (MiB): gpu_mb(GPU에 있는 텐서), gpu_peak_mb(이 요청 중 최대), "
+                                        "gpu_reserved_mb, gpu_left_mb(그리기 전보다 늘어난 양, 0이어야 함), ram_mb(프로세스 RAM), "
+                                        "on_gpu(GPU에 있는 그리기 모델, v2), swap_ms(그리기 모델을 바꿔 올린 시간). "
+                                        "반복 요청 검사는 tools/check_memory.py",
+                         "schema": {"type": "string"}}}
+
+
+def memory_header(memory: dict) -> str:
+    """X-Memory 값: 'gpu_mb=7812; gpu_peak_mb=10240; ...; swap_ms=0' (CUDA가 없으면 GPU 값은 빠진다)"""
+    return "; ".join(f"{k}={v}" for k, v in memory.items())
 RETRY_DOC = (
     "처음 요청과 같은 입력에 BE가 센 재시도 횟수(`retry`)를 더 보낸다.\n\n"
     "- 씨앗 = 42 + retry → 응답 헤더 X-Seed. `retry`를 비우면 42.\n"
@@ -280,10 +290,11 @@ def _transform(image: UploadFile, tags: dict, retry: int | None = None) -> Respo
     started = time.perf_counter()
     out, info = _call(engine.transform, img, tags, retry, headers=echo, label=str(tags))
     elapsed = round((time.perf_counter() - started) * 1000)
-    log.info("합성 끝 %dms (오려내기 %dms, 그리기 %dms, 씨앗 %d): style=%r length=%r curl=%r color=%r",
-             elapsed, info["seg_ms"], info["paint_ms"], info["seed"], *tags.values())
+    memory = memory_header(info["memory"])
+    log.info("합성 끝 %dms (오려내기 %dms, 옮기기 %dms, 그리기 %dms, 씨앗 %d): style=%r length=%r curl=%r color=%r | %s",
+             elapsed, info["seg_ms"], info["swap_ms"], info["paint_ms"], info["seed"], *tags.values(), memory)
     return image_response(out, fmt, headers={**echo, "X-Elapsed-Ms": str(elapsed), "X-Models": engine.models_header(),
-                                             "X-Seed": str(info["seed"])})
+                                             "X-Seed": str(info["seed"]), "X-Memory": memory})
 
 
 @app.post(
@@ -351,10 +362,11 @@ def _dye(image: UploadFile, color: str, retry: int | None = None) -> Response:
     started = time.perf_counter()
     out, info = _call(engine.dye, img, color, retry, headers=echo, label=f"염색 {color}")
     elapsed = round((time.perf_counter() - started) * 1000)
-    log.info("염색 끝 %dms (오려내기 %dms, 그리기 %dms, 씨앗 %d): color=%r",
-             elapsed, info["seg_ms"], info["paint_ms"], info["seed"], color)
+    memory = memory_header(info["memory"])
+    log.info("염색 끝 %dms (오려내기 %dms, 옮기기 %dms, 그리기 %dms, 씨앗 %d): color=%r | %s",
+             elapsed, info["seg_ms"], info["swap_ms"], info["paint_ms"], info["seed"], color, memory)
     return image_response(out, fmt, headers={**echo, "X-Elapsed-Ms": str(elapsed), "X-Models": engine.models_header("dye"),
-                                             "X-Seed": str(info["seed"])})
+                                             "X-Seed": str(info["seed"]), "X-Memory": memory})
 
 
 @app.post(
@@ -465,14 +477,15 @@ def _reference(image: UploadFile, reference: UploadFile, color: str, output: str
     started = time.perf_counter()
     if output == "sheet":
         st = _call(engine.reference_stages, img, ref, paint_color, cutout, retry, label="참고 사진 모드")
-        info = {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "cutout": st.cut_applied, "seed": st.seed}
+        info = {**engine.stage_info(st), "cutout": st.cut_applied}
     else:
         out, info = _call(engine.reference, img, ref, paint_color, cutout, retry, label="참고 사진 모드")
     elapsed = round((time.perf_counter() - started) * 1000)
-    log.info("참고 사진 합성 끝 %dms (경계 %dms, 그리기 %dms, 오려냄 %s, 씨앗 %d)",
-             elapsed, info["seg_ms"], info["paint_ms"], info["cutout"], info["seed"])
+    memory = memory_header(info["memory"])
+    log.info("참고 사진 합성 끝 %dms (경계 %dms, 옮기기 %dms, 그리기 %dms, 오려냄 %s, 씨앗 %d) | %s",
+             elapsed, info["seg_ms"], info["swap_ms"], info["paint_ms"], info["cutout"], info["seed"], memory)
     headers = {"X-Elapsed-Ms": str(elapsed), "X-Models": engine.models_header("reference"),
-               "X-Cutout": "yes" if info["cutout"] else "no", "X-Seed": str(info["seed"])}
+               "X-Cutout": "yes" if info["cutout"] else "no", "X-Seed": str(info["seed"]), "X-Memory": memory}
     if output == "sheet":
         return image_response(reference_sheet(st, elapsed), "JPEG", headers)
     return image_response(out, fmt, headers)
