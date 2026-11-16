@@ -74,7 +74,8 @@ class Settings:
 
     # 2. 그리기 모델: auto면 PAINT_MODEL이 있을 때 klein, HAIRFAST_DIR가 있을 때 hairfast, 둘 다 없으면 stub
     paint_engine: str             # auto | stub | klein | hairfast
-    hairfast_dir: Path | None     # HairFastGAN 폴더 (tools/setup_hairfast.py가 만든 곳). LoRA가 나오기 전까지 임시로 쓴다
+    hairfast_dir: Path | None     # HairFastGAN 폴더 (tools/setup_hairfast.py가 만든 곳). hairfast면 그리기 모델,
+                                  # klein이면 참고 사진 모드(/v1/reference)용으로만 함께 올린다
     hairfast_paste: str           # face(생성본 + 원본 얼굴) | hair(머리만 붙이기) | full(생성본 그대로). app/hairfast.py 맨 위
 
     # 2-1. FLUX.2 klein (9B·4B 모두 PAINT_MODEL 폴더대로. 임베딩 크기는 그 폴더의 text_encoder에서 읽는다)
@@ -86,7 +87,7 @@ class Settings:
     paint_steps: int
     paint_guidance: float
     paint_size: int               # 작업 해상도의 긴 변 상한 (16의 배수로 맞춘다)
-    paint_seed: int               # 같은 사진·조합이면 같은 결과. -1이면 매번 무작위
+    paint_seed: int               # klein 처음 요청의 씨앗. 같은 사진·조합이면 같은 결과. -1이면 매번 무작위 (재생성은 42 + retry)
     paste_back: bool              # 바뀐 곳만 원본에 붙이기 (Ref/inference.md 4장)
 
     # 3. 태그 → 글자 → Qwen 임베딩

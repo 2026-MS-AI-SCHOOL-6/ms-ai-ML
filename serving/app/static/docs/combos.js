@@ -1,4 +1,4 @@
-/* Swagger(/docs) 보조: /v1/transform에서 고른 스타일에 있는 기장만, 고른 스타일·기장에 있는 컬만 드롭다운에 보이게 한다.
+/* Swagger(/docs) 보조: /v1/transform·/v1/transform/retry에서 고른 스타일에 있는 기장만, 고른 스타일·기장에 있는 컬만 드롭다운에 보이게 한다.
    조합표 window.VI_SHAPES = [[style, length, curl], ...] (data/prompts.json의 shapes = BE DB의 HairStyleLengthCurl, 값은 modelTag)는
    /docs 페이지가 넣어 준다 (app/main.py).
    기본 Swagger UI는 칸끼리 이어진 목록을 지원하지 않아서, 그려진 화면에서 맞지 않는 항목을 숨기고
@@ -6,7 +6,7 @@
    Swagger UI 5: 요청 본문의 칸 한 줄이 tr[data-property-name="칸 이름"]이다. */
 (() => {
   const SHAPES = window.VI_SHAPES || [];
-  const PATHS = ["/v1/transform"]; // 스타일·기장·컬 칸이 있는 경로
+  const PATHS = ["/v1/transform", "/v1/transform/retry"]; // 스타일·기장·컬 칸이 있는 경로
   const norm = (v) => String(v || "").trim().replace(/\s+/g, " ").toLowerCase();
   const lengthsFor = (style) => new Set(SHAPES.filter((s) => norm(s[0]) === norm(style)).map((s) => s[1]));
   const curlsFor = (style, length) =>

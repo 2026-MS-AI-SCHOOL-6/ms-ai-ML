@@ -1,6 +1,6 @@
 # ms-ai-ML 추론 서버 (serving)
 
-사진에서 머리카락을 오려내고(경계 모델), 고른 스타일 태그대로 새 머리를 그려(그리기 모델) 돌려주는 FastAPI 서버입니다. 경계 모델은 SegFormer-B5, 그리기 모델은 FLUX.2 klein 9B LoRA를 쓸 예정이고, LoRA가 나오기 전까지는 HairFastGAN으로 대신 그립니다(3-3). 모델 경로를 넣기 전에는 그 단계가 스텁으로 동작해서, 가중치가 없어도 서버가 뜨고 API 모양은 그대로입니다.
+사진에서 머리카락을 오려내고(경계 모델), 고른 스타일 태그대로 새 머리를 그려(그리기 모델) 돌려주는 FastAPI 서버입니다. 경계 모델은 SegFormer-B5, 그리기 모델은 FLUX.2 klein 4B(LoRA 예정)를 쓸 예정이고, LoRA가 나오기 전까지는 HairFastGAN으로 대신 그립니다(3-3). 합성 연산은 세 가지입니다: 선택 모드(`/v1/transform`), 염색 모드(`/v1/dye`, 3-5), 참고 사진 모드(`/v1/reference`, v1·v2 모두 HairFastGAN, 3-4). 처음 요청은 `/v1/{연산}`, 재생성은 `/v1/{연산}/retry`로 보냅니다(3-6). 모델 경로를 넣기 전에는 그 단계가 스텁으로 동작해서, 가중치가 없어도 서버가 뜨고 API 모양은 그대로입니다.
 
 ## 1. 경로
 
@@ -8,7 +8,10 @@
 |---|---|---|---|
 | `GET /health` | 헬스체크 | 없음 | `{"status":"ok", "state":"loading\|ready\|error", "ready":..., ...}` |
 | `POST /v1/infer` | 연결 테스트 (기존 그대로) | multipart `image` | 가운데에 "ML passed" 도장을 찍은 사진 |
-| `POST /v1/transform` | 추론 (BE가 부름) | multipart `image` + `style`, `length`, `curl`, `color` | 새 머리를 그린 512×512 JPEG. 받은 태그는 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`로 그대로 |
+| `POST /v1/transform` | 선택 모드 (BE가 부름) | multipart `image` + `style`, `length`, `curl`, `color` | 새 머리를 그린 512×512 JPEG. 받은 태그는 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`로 그대로, 쓴 씨앗은 `X-Seed` |
+| `POST /v1/dye` | 염색 모드: 머리 모양은 그대로, 색만 | multipart `image` + `color` | 색만 바꾼 512×512 JPEG (`X-Color`, `X-Seed`) |
+| `POST /v1/reference` | 참고 사진 모드 (FE·BE에는 아직 없음) | multipart `image`(원본: 손님 얼굴) + `reference`(참고: 머리를 가져올 사람) + `color`(`straight` = 참고 사진 색 그대로, 기본 / 컬러 modelTag) + `output`(`jpeg`·`sheet`) + `cutout`(기본 `true`) | 참고 사진의 머리를 옮긴 512×512 JPEG, 또는 단계별 그림 한 장 (`X-Seed`, `X-Cutout`) |
+| `POST /v1/transform/retry`, `/v1/dye/retry`, `/v1/reference/retry` | 재생성 (3-6) | 처음 요청과 같은 칸 + `retry`(재시도 횟수, BE가 셈. 비우면 0) | 씨앗 = 42 + `retry`로 다시 그린 결과 (`X-Seed`). 처음 요청과 다른 그림 |
 | `POST /v1/test/styles` | 시험: 모든 스타일 · 기장 · 컬 | `image` + `color`(modelTag 하나, 기본 `black hair`) + `output`(`jpeg`·`zip`) | 조합 88개를 그린 표 한 장(JPEG) 또는 ZIP |
 | `POST /v1/test/colors` | 시험: 모든 스타일 · 기장 × 컬러 | `image` + `style`(비우면 전부, modelTag 하나) + `output`(`jpeg`·`zip`) | 스타일·기장 49쌍 × 컬러 19개 = 931개 표 한 장 또는 ZIP. 컬은 기본 컬 |
 
@@ -23,11 +26,14 @@
   - `output`을 ZIP으로 고르면 표 한 장, 보낸 사진·경계, 결과 원본(같은 결과는 한 장), `manifest.csv`(조합마다 어느 파일인지, 엑셀로 열림)가 들어 있습니다.
   - 진행 상황은 `/health`의 `batch`와 서버 로그(`docker logs -f vi-ml`)에 나옵니다. 한 번에 하나만 돌고(409), 브라우저를 닫으면 다음 조합에서 멈춥니다. 한 조합씩 GPU를 잡았다 놓아서 그 사이에 BE 요청이 끼어듭니다.
   - 같은 사진이 다시 오면 경계 추출·얼굴 맞추기를 다시 하지 않습니다(마지막 사진 하나만 기억). 반복 시험도 그만큼 빨라집니다.
+- **참고 사진 모드 (`/v1/reference`):** 원본 사진(`image`, 손님 얼굴)과 참고 사진(`reference`, 머리를 가져올 사람)을 받아, 참고 사진의 머리 모양·색을 원본 사진에 옮깁니다(3-4). `color`가 `straight`(기본)면 참고 사진 색 그대로이고, 컬러(modelTag)를 고르면 머리 모양은 참고 사진대로 두고 색만 그 컬러로 바꿉니다. `color`는 꼭 보내야 해서, 색을 바꾸지 않을 때도 빈 값 대신 `straight`를 보냅니다(대소문자·띄어쓰기는 무시). 두 사진 모두 `/v1/transform`처럼 512×512로 맞추고, 참고 사진에도 얼굴이 보여야 합니다. `output=sheet`면 오려낸 참고 사진과 HairFastGAN 입출력을 한 장으로, `cutout=false`면 오려내지 않고 넘깁니다(비교 시험용). 오류는 원본·참고 사진에서 얼굴을 못 찾거나 참고 사진에서 머리카락을 못 찾거나 목록에 없는 컬러면 422, 참고 사진 모드가 없는 설정(klein인데 `HAIRFAST_DIR` 없음)이거나 참고 사진 모델만 불러오지 못했으면 503입니다. `/health`의 `reference`가 `hairfast`면 켜진 것이고, `error`면 이유가 `reference_error`에 있습니다(이때도 태그 모드는 동작). 응답 헤더 `X-Cutout`(`yes`·`no`)으로 실제로 오려냈는지 봅니다.
+- **염색 모드 (`/v1/dye`):** 사진과 컬러를 받아 머리 모양은 그대로 두고 색만 바꿉니다(3-5). style·length·curl은 받지 않습니다(보내도 무시). 컬러가 비었거나 목록에 없거나, 사진에서 머리카락을 못 찾으면(사진의 1% 미만) 422입니다. `/health`의 `dye`로 이 모드를 그리는 모델을 봅니다.
+- **재생성 (`/v1/{연산}/retry`):** 처음 요청은 `/v1/transform`·`/v1/dye`·`/v1/reference`로, 재시도할 때마다 같은 칸에 재시도 횟수 `retry`(BE가 셈)를 더해 `/retry`로 보냅니다. 처음 요청은 그리는 모델의 기본 씨앗(HairFastGAN 3407, klein `PAINT_SEED` 기본 0), 재생성은 42 + `retry`(없으면 42)라서 둘의 그림이 다릅니다. 쓴 씨앗은 응답 헤더 `X-Seed`로 돌아옵니다. 같은 사진·입력·씨앗이면 언제나 같은 그림입니다(3-6).
 - `/health`는 서버가 떠 있으면 항상 200입니다(BE·FE·CI가 `status`를 봅니다). 모델은 서버가 뜬 뒤 백그라운드에서 올리므로, 다 올라왔는지는 `state`가 `ready`인지로 봅니다. 응답에는 단계별 적재 시간, 조합 수, 임베딩 RAM, GPU 메모리도 들어 있습니다.
 
 | `/v1/transform` 응답 | 뜻 |
 |---|---|
-| 200 | 성공. 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`(받은 태그 그대로), `X-Elapsed-Ms`(처리 시간), `X-Models`(쓴 모델) |
+| 200 | 성공. 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`(받은 태그 그대로), `X-Elapsed-Ms`(처리 시간), `X-Models`(쓴 모델), `X-Seed`(쓴 씨앗) |
 | 400 | 이미지 파일을 읽을 수 없음 |
 | 422 | 태그가 빠졌거나 비었음, 조합 JSON에 없는 조합, 얼굴을 찾지 못함(HairFastGAN), 참고 사진 없음 |
 | 503 | 모델을 불러오는 중(`Retry-After: 30`)이거나 불러오지 못함 (`/health`의 `error`) |
@@ -38,6 +44,11 @@
 curl -s localhost:8001/health
 curl -o out.jpg -F "image=@face.jpg;type=image/jpeg" -F "style=hush cut" -F "length=long hair" \
      -F "curl=S-curl" -F "color=ash brown hair" localhost:8001/v1/transform
+curl -o ref.jpg -F "image=@face.jpg;type=image/jpeg" -F "reference=@style.jpg;type=image/jpeg" localhost:8001/v1/reference
+curl -o dye.jpg -F "image=@face.jpg;type=image/jpeg" -F "color=ash brown hair" localhost:8001/v1/dye
+# 재생성: 같은 칸 + retry (BE가 센 횟수) → 씨앗 42 + retry
+curl -o retry.jpg -F "image=@face.jpg;type=image/jpeg" -F "style=hush cut" -F "length=long hair" \
+     -F "curl=S-curl" -F "color=ash brown hair" -F "retry=1" localhost:8001/v1/transform/retry
 ```
 
 ## 2. 처리 순서
@@ -47,7 +58,8 @@ curl -o out.jpg -F "image=@face.jpg;type=image/jpeg" -F "style=hush cut" -F "len
 1. 조합 JSON(`PROMPTS_FILE`, BE DB 카탈로그)을 읽습니다.
 2. 그리기 모델을 올립니다(`PAINT_ENGINE`, 기본 `auto`: `PAINT_MODEL`이 있으면 klein, `HAIRFAST_DIR`가 있으면 hairfast, 둘 다 없으면 stub).
    - **klein:** Qwen3-8B(텍스트 인코더)만 먼저 올려 모든 조합의 글자를 한 번에 인코딩하고, 결과를 CPU RAM에 fp16으로 얼려 둡니다. 그다음 Qwen을 내리고, klein 9B transformer를 fp8로 저장하고 층마다 fp16으로 올려 계산하도록 붙입니다. VAE는 fp32입니다.
-   - **hairfast:** HairFastGAN을 올립니다(3-3).
+   - **hairfast:** HairFastGAN을 올립니다(3-3). 참고 사진·염색 모드도 이것으로 그립니다.
+   - klein이고 `HAIRFAST_DIR`가 있으면 참고 사진 모드용 HairFastGAN을 klein 다음에 올립니다(3-4). 염색 모드도 klein LoRA로 염색을 가르칠 때까지 이것으로 그립니다(3-5). 이것만 실패하면 태그 모드는 그대로 쓰고, 참고 사진·염색 모드만 503이 됩니다(`/health`의 `reference_error`).
 3. 경계 모델(SegFormer-B5)을 `SEG_DEVICE`(auto: GPU가 있으면 GPU, 없으면 CPU)에 올립니다.
 
 **요청마다 (`/v1/transform`)**
@@ -55,7 +67,11 @@ curl -o out.jpg -F "image=@face.jpg;type=image/jpeg" -F "style=hush cut" -F "len
 - **klein:** 사진 → 작업 크기(긴 변 `PAINT_SIZE`) → 머리카락 찾기(좌우 뒤집기 TTA) → 머리 영역을 `HAIR_DILATE_PX`만큼 넓혀 `HAIR_FILL` 색으로 지우기 → 태그로 임베딩 찾기 → 머리를 지운 사진을 참고 사진으로 새로 그리기 → (선택) 바뀐 곳만 원본에 붙이기 → 원래 크기로.
 - **hairfast:** 사진 → 머리카락 찾기 → 얼굴 맞추기(FFHQ 1024) → 태그로 참고 사진 고르기 → HairFastGAN → 원래 자리로 되돌리기 → 원본과 섞기(`HAIRFAST_PASTE`, 기본 `face`: 생성한 정사각형을 통째로 쓰고 얼굴만 원본, 3-3) → 원래 크기로.
 
-GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 건씩 보냅니다(`WORKER_CONCURRENCY=1`).
+**요청마다 (`/v1/reference`)** 얼굴 사진 → 머리카락 찾기 · 참고 사진 → 머리카락·얼굴 찾기 → 머리·얼굴만 남기고 흰색으로 칠하기 → HairFastGAN(얼굴, 오려낸 참고 사진을 모양·색 참고로) → 원래 자리로 되돌려 원본과 섞기(`HAIRFAST_PASTE`) → 원래 크기로.
+
+**요청마다 (`/v1/dye`)** 사진 → 머리카락 찾기 → 얼굴 맞추기(FFHQ 1024) → HairFastGAN(얼굴, 모양 참고 = 손님 사진 그대로, 색 참고 = 손님 머리를 hexCode로 칠한 사진) → 원래 자리로 되돌려 원본과 섞기(`HAIRFAST_PASTE`) → 원래 크기로.
+
+GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE 워커도 기본으로 한 건씩 보냅니다(`WORKER_CONCURRENCY=1`).
 
 ## 3. 모델이 오면 (이식 방법)
 
@@ -65,10 +81,11 @@ GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 �
 
 | 파일 | `PAINT_ENGINE` | 합성 | 꼭 넣을 값 |
 |---|---|---|---|
-| `server_v1.env` | `hairfast` | 지금 방식: 원본 사진 → HairFastGAN(스타일 카드·hexCode로 칠한 카드) → 원본과 섞기(3-3) | `HAIRFAST_DIR`, `HAIRFAST_PASTE=face` |
-| `server_v2.env` | `klein` | SegFormer로 머리를 지운 사진 + 조합 글자 임베딩(시작할 때 1,672개를 RAM에 만들어 둠) → klein + LoRA → 바뀐 곳만 원본에 붙이기 | `PAINT_MODEL`, `PAINT_LORA`, `EMBED_CACHE_DIR`, `PASTE_BACK=1` |
+| `server_v1.env` | `hairfast` | 태그 모드: 원본 사진 → HairFastGAN(스타일 카드·hexCode로 칠한 카드) → 원본과 섞기(3-3). 참고 사진·염색 모드도 같은 HairFastGAN(3-4, 3-5) | `HAIRFAST_DIR`, `HAIRFAST_PASTE=face` |
+| `server_v2.env` | `klein` | 태그 모드: SegFormer로 머리를 지운 사진 + 조합 글자 임베딩(시작할 때 1,672개를 RAM에 만들어 둠) → klein 4B + LoRA → 바뀐 곳만 원본에 붙이기. 참고 사진 모드는 함께 올린 HairFastGAN(3-4). 염색 모드도 klein LoRA로 염색을 가르칠 때까지 그 HairFastGAN(3-5) | `PAINT_MODEL`, `PAINT_LORA`, `EMBED_CACHE_DIR`, `PASTE_BACK=1`, 참고 사진 모드용 `HAIRFAST_DIR`·`HAIRFAST_PASTE` |
 
-- 두 방식 모두 경계 모델(`SEG_CHECKPOINT`), Swagger의 FE 흉내(`app/mock.py`, 512×512), 조합 JSON, 시험 묶음은 같이 씁니다. 바뀌는 것은 그리기 모델과 섞는 법뿐입니다.
+- 두 방식 모두 경계 모델(`SEG_CHECKPOINT`), Swagger의 FE 흉내(`app/mock.py`, 512×512), 조합 JSON, 시험 묶음, 참고 사진 모드(HairFastGAN)는 같이 씁니다. 바뀌는 것은 태그 모드의 그리기 모델과 섞는 법뿐입니다.
+- v2는 klein과 HairFastGAN을 둘 다 GPU에 올립니다. VI의 `HANDOVER_3model_serving.md` 측정으로는 ECC가 꺼진 T4(15.56GiB)에 들어갑니다. HairFastGAN을 평소 CPU RAM에 두고 참고 사진 요청 때만 GPU로 올리는 방식(같은 문서 5절 A)은 아직 정하지 않아 넣지 않았습니다.
 - klein은 첫 시작에 조합 글자를 Qwen으로 인코딩해서 오래 걸립니다(배포는 60분까지 기다림). `EMBED_CACHE_DIR`에 저장해 두면 다음 시작부터는 파일에서 바로 읽습니다.
 - `PASTE_BACK=0`이면 klein이 다시 그린 사진 전체(얼굴·배경 포함)를 돌려줍니다(서버 로그에 경고). 서비스에서는 1로 둡니다.
 
@@ -100,6 +117,7 @@ GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 �
 | 글자 토큰 수 (`max_sequence_length`) | `PROMPT_MAX_TOKENS` | 512 |
 | 단계 수·guidance | `PAINT_STEPS`, `PAINT_GUIDANCE` | 4, 1.0 (증류판 klein-9B). base판이면 학습 설정 (예: 50, 4.0) |
 | 작업 해상도 | `PAINT_SIZE` | 512 |
+| klein 처음 요청의 씨앗 | `PAINT_SEED` | 0 (-1이면 매번 무작위. 재생성은 이 값과 상관없이 42 + `retry`, 3-6) |
 
 ### 3-3. LoRA가 나오기 전까지: HairFastGAN (`PAINT_ENGINE=hairfast`)
 
@@ -132,8 +150,44 @@ GPU는 한 번에 한 요청만 씁니다(lock). BE 워커도 기본으로 한 �
 - **한계:** 정사각형 밖은 HairFastGAN이 그리지 못합니다. 어깨 아래로 내려오는 긴 머리나 아주 큰 머리는 정사각형 밖 부분이 흐리게 메워지고, 새 긴 머리는 정사각형 아래 끝에서 끊깁니다. 사진 전체를 그리는 klein LoRA로 바꾸면 없어지는 한계입니다.
 - 실제 사진 28장(LaPa 24장·FFHQ 2장·증명사진 구도 2장)으로 비교한 기록: 증명사진 구도의 떠 있는 머리 띠는 옛 머리 메우기로 없어졌고, `hair`에서 남던 SegFormer가 놓친 머리(FFHQ ex6의 흰 곱슬머리, ex4 정수리)는 `face`·`full`에서 없어짐. `full`은 눈 모양이 바뀌어서 기본은 `face`.
 - **주의:** 2026-11-14 기준 FE 카드의 그림이 DB 스타일 이름과 맞지 않습니다(예: `style_17` 댄디컷 카드가 긴 웨이브, `style_21` 리젠트컷 카드가 올림머리). HairFastGAN은 카드 그림대로 그리므로 이 스타일들은 결과가 이름과 다릅니다. 카드를 고친 뒤 `--refresh-cards`로 다시 받거나, 스타일별 참고 사진을 `refs/shape/`에 넣습니다.
+- **씨앗:** 원본 HairFastGAN은 부를 때마다 씨앗을 3407로 고정합니다(`utils/seed.py`). 처음 요청은 그대로 3407이고, 재생성만 42 + `retry`를 넘깁니다(3-6).
 - CPU에서 한 장에 약 15초(이 PC, Ryzen 7 9700X 8스레드), 적재 약 12초·RAM 약 15GB입니다. T4에서는 1~3초로 예상합니다(재 보지 않음).
-- `PAINT_MODEL`(klein)을 넣으면 `PAINT_ENGINE=auto`가 klein을 고릅니다. LoRA로 바꾸면 `requirements-*.txt`의 HairFastGAN 묶음과 `HAIRFAST_DIR`를 지웁니다.
+- `PAINT_MODEL`(klein)을 넣으면 `PAINT_ENGINE=auto`가 klein을 고릅니다. 참고 사진 모드(와 LoRA로 염색을 가르치기 전까지 염색 모드)가 HairFastGAN을 계속 쓰므로, LoRA로 바꿔도 HairFastGAN 묶음과 `HAIRFAST_DIR`는 둡니다(두 모드를 빼려면 `HAIRFAST_DIR`만 비웁니다).
+
+### 3-4. 참고 사진 모드 (`/v1/reference`, `/v1/reference/retry`, HairFastGAN)
+
+손님이 원하는 헤어스타일 사진을 직접 올리는 모드입니다. 태그 대신 참고 사진 한 장을 HairFastGAN의 모양·색 참고로 같이 넘깁니다(`hairfast.run_reference`). FE·BE에는 아직 없어서 Swagger로 먼저 시험합니다.
+
+1. 두 사진을 512×512로 맞춥니다(`app/mock.py`).
+2. 참고 사진에서 SegFormer로 머리카락·얼굴을 찾고, 머리 위·옆의 배경만 흰색으로 칠합니다(`engine._cut_reference`). 남기는 곳은 (머리 ∪ 얼굴)의 볼록 껍질, 10px 넓힌 머리, 턱 아래 전부(목·어깨·옷)입니다.
+   - 볼록 껍질: 귀와, SegFormer가 놓친 정수리처럼 안쪽으로 파인 곳까지 남깁니다. 머리·얼굴 중 얼굴과 이어진 덩어리만 써서, 떨어진 잡음이나 옆 사람 머리 몇 픽셀에 껍질이 끌려가지 않게 합니다.
+   - 넓히기는 머리에만 합니다. 얼굴·턱 둘레까지 넓히거나 목을 지우면, 남은 배경 띠를 HairFastGAN이 머리로 읽어 결과의 턱 옆에 머리 조각을 그렸습니다(FFHQ ex2·ex3·ex5).
+3. 참고 사진의 얼굴 점(dlib)은 오려내기 전 사진에서 찾고, 같은 사각형으로 오려낸 사진을 FFHQ 1024로 폅니다.
+4. HairFastGAN(손님 얼굴, 참고 사진, 참고 사진) → 원래 자리로 되돌려 원본과 섞습니다(3-3의 `HAIRFAST_PASTE`). `color`가 `straight`가 아니면 세 번째(색 참고)를 참고 사진의 머리(2에서 찾은 곳)를 그 hexCode로 칠한 것으로 바꿉니다(3-3의 컬러와 같은 칠하기). 머리 모양은 참고 사진대로입니다.
+
+- **얼굴을 남기는 이유:** HairFastGAN은 참고 사진의 얼굴 방향을 손님 얼굴에 맞춰 돌린 뒤, 머리 모양을 얼굴 기준으로 읽습니다(`models/Alignment.py`의 `rotate_model`, `get_hair_face_code`). 얼굴까지 지우면 머리 모양을 읽지 못합니다. 그래서 SegFormer가 참고 사진의 얼굴을 못 찾으면(사진의 0.5% 미만) 오려내지 않고 그대로 넘깁니다.
+- **거절:** 참고 사진에서 머리카락이 사진의 1% 미만이거나(`cutout=false`여도), 두 사진 중 하나에서 dlib이 얼굴을 못 찾으면 422입니다(얼굴 없는 뒷모습·마네킹 사진은 받지 않음).
+- **시험 기록 (2026-11-16, CPU, 사용자 증명사진 × FFHQ 6장):** 배경이 단순한 5장은 오려내든 안 하든 결과가 거의 같았습니다. 흰 곱슬머리(ex6)는 SegFormer가 머리를 대부분 놓쳐서, 오려내면 그 머리가 지워진 채 넘어가 결과가 참고 헤어스타일과 달라집니다. 이런 사진은 `cutout=false`가 낫습니다. 오려내기를 서비스에 쓸지는 실제 참고 사진으로 더 시험한 뒤 정합니다.
+- 같은 참고 사진이 다시 오면 경계 찾기·얼굴 맞추기를 다시 하지 않습니다(마지막 참고 사진 하나만 기억).
+
+### 3-5. 염색 모드 (`/v1/dye`, `/v1/dye/retry`)
+
+손님의 머리 모양은 그대로 두고 색만 바꾸는 모드입니다(FE 선택 화면의 "염색만"). 사진과 컬러(DB modelTag) 하나만 받습니다.
+
+- **v1(HairFastGAN):** 손님 사진을 모양 참고로, 손님 머리(SegFormer로 찾은 곳)를 그 컬러의 hexCode로 칠한 사진을 색 참고로 넘깁니다(`hairfast.run_dye`). 얼굴과 모양 참고가 같은 사진이라 HairFastGAN이 그 사진을 한 번만 계산합니다. 섞기는 3-3과 같습니다.
+- **v2(klein):** LoRA로 염색을 가르친 뒤 `KleinPainter.run_dye`를 붙이면 klein으로 바뀝니다(`engine._painter_for`). 그때까지는 참고 사진 모드용으로 함께 올린 HairFastGAN이 칠하고, `HAIRFAST_DIR`가 없으면 503입니다. 응답 헤더 `X-Models`로 어느 모델이 그렸는지 봅니다.
+- **거절:** 컬러가 비었거나 목록에 없거나, 사진에서 머리카락이 사진의 1% 미만이면 422입니다. 경계 모델(`SEG_CHECKPOINT`)이 없으면 칠할 곳을 찾지 못해 503입니다.
+- HairFastGAN은 색 참고의 색감을 옮기는 방식이라 선명한 색일수록 hexCode보다 탁하게 나옵니다(2026-11-15 측정: 오렌지 목표 (210,105,30) → 결과 머리 평균 (167,96,54)).
+
+### 3-6. 재생성과 씨앗 (`/v1/{연산}/retry`)
+
+- 처음 요청은 `/v1/transform`·`/v1/dye`·`/v1/reference`로 보내고, 재시도할 때마다 같은 칸에 재시도 횟수 `retry`(BE가 셈)를 더해 `/v1/{연산}/retry`로 보냅니다. FE의 "동일 스타일 재생성"은 `/v1/transform/retry`입니다.
+- **처음 요청 (`/v1/{연산}`):** 그리는 모델의 기본 씨앗을 그대로 씁니다. HairFastGAN은 원본 기본값 3407(`utils/seed.py`), klein은 diffusers 파이프라인에 기본 씨앗이 없어(안 주면 매번 무작위) 서버가 `PAINT_SEED`(기본 0)로 고정합니다. `PAINT_SEED=-1`이면 매번 무작위이고, 그때도 쓴 값이 `X-Seed`에 나옵니다.
+- **재생성 (`/v1/{연산}/retry`):** 씨앗 = 42 + `retry`(없으면 0 → 42). 처음 요청과 씨앗이 달라서 그림도 다릅니다. 쓴 씨앗은 응답 헤더 `X-Seed`로 돌아옵니다.
+- **klein:** 씨앗이 그리기 잡음을 정해서 씨앗마다 다른 그림이 나옵니다.
+- **HairFastGAN:** 씨앗은 StyleGAN·SEAN의 잡음에만 쓰여서, 머리 모양·색은 그대로이고 머리결 정도만 달라집니다.
+- **멱등:** 같은 사진·입력·씨앗이면 언제나 같은 그림입니다(바이트까지 같음). 같은 사진이 다시 오면 머리카락 찾기 결과를 다시 써서 그리기만 다시 합니다.
+- **시험 기록 (2026-11-16, CPU, 사용자 증명사진):** `/v1/infer`·세 연산·`/retry` 모두 같은 요청을 다시 보내면 바이트까지 같았고, 다른 요청을 사이에 끼워도 같았습니다. 처음 요청 `/v1/transform`(씨앗 3407)은 재생성 기능을 넣기 전 결과와 픽셀까지 같았습니다. HairFastGAN에서 처음 요청과 재생성(42)의 차이는 픽셀 평균 3.5(0~255), 10 넘게 다른 픽셀 9%로 머리 모양·색은 같고 머리결만 달랐습니다(염색 2.9·9%, 참고 사진 6.6·17%). 작은 무작위 klein은 씨앗 0과 42의 그림이 완전히 달랐습니다(평균 58.6, 97%).
 
 ## 4. 조합 JSON (`data/prompts.json`)
 

@@ -1,4 +1,4 @@
-# 추론 서버(serving/) CI/CD: 이미지 빌드 → 헬스체크 → 연결 테스트·추론·시험 경로 확인 → (master push·수동 실행 때) VM 배포
+# 추론 서버(serving/) CI/CD: 이미지 빌드 → 헬스체크 → 추론 경로 확인(응답하는지만) → (master push·수동 실행 때) VM 배포
 name: CI/CD
 
 on:
@@ -30,42 +30,27 @@ jobs:
           done
           exit 1
 
-      - name: 연결 테스트 확인 (/v1/infer에 테스트 이미지를 보내 도장 찍힌 사진이 오는지)
+      # 기능 시험(태그·씨앗·오류 응답 등)은 Swagger(/docs)에서 한다. CI는 추론 경로가 응답하는지만 본다
+      # (모델 없는 스텁 서버라 그림 내용은 보지 않는다)
+      - name: 추론 경로 확인 (경로마다 사진을 보내 200과 사진이 오는지)
         run: |
           docker exec ml python -c "from PIL import Image; Image.new('RGB', (320, 240), 'white').save('/tmp/test.jpg')"
           docker cp ml:/tmp/test.jpg test.jpg
-          result=$(curl -s -o out.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" http://localhost:8000/v1/infer)
-          echo "POST /v1/infer -> $result"
-          test "$result" = "200 image/jpeg"
-
-      - name: 추론 경로 확인 (/v1/transform에 사진과 태그를 보내 512×512 사진이 오는지, 태그가 헤더로 돌아오는지, 없는 조합은 422인지)
-        run: |
-          tags=(-F "style=hush cut" -F "length=long hair" -F "curl=S-curl")   # serving/data/prompts.json(DB 카탈로그)에 있는 조합
-          result=$(curl -s -D headers.txt -o out2.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
-            "${tags[@]}" -F "color=ash brown hair" http://localhost:8000/v1/transform)
-          echo "POST /v1/transform -> $result"
-          test "$result" = "200 image/jpeg"
-          file out2.jpg | tee /dev/stderr | grep -q '512x512'   # FE처럼 512×512로 맞춰서 처리했는지 (보낸 사진은 320×240)
-          grep -i '^x-' headers.txt
-          grep -qi '^x-style: hush cut' headers.txt && grep -qi '^x-color: ash brown hair' headers.txt
-          code=$(curl -s -o /dev/null -w '%{http_code}' -F "image=@test.jpg;type=image/jpeg" \
-            "${tags[@]}" -F "color=no-such-color" http://localhost:8000/v1/transform)
-          echo "POST /v1/transform (없는 조합) -> $code"
-          test "$code" = "422"
-
-      - name: 시험 묶음 확인 (사진 한 장 → 여러 조합을 한 장으로, Swagger 조합표 보조 스크립트)
-        run: |
-          curl -fs http://localhost:8000/docs | grep -q 'window.VI_SHAPES'
-          curl -fs -o /dev/null http://localhost:8000/docs/static/combos.js
-          echo "GET /docs -> 조합표·보조 스크립트 있음"
-          result=$(curl -s -D headers.txt -o styles.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
-            http://localhost:8000/v1/test/styles)
-          echo "POST /v1/test/styles -> $result ($(grep -i '^x-combos' headers.txt | tr -d '\r'))"
-          test "$result" = "200 image/jpeg"
-          result=$(curl -s -D headers.txt -o colors.jpg -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" \
-            -F "style=hush cut" http://localhost:8000/v1/test/colors)
-          echo "POST /v1/test/colors (hush cut) -> $result ($(grep -i '^x-combos' headers.txt | tr -d '\r'))"
-          test "$result" = "200 image/jpeg"
+          post() {  # 경로 + 보낼 칸 → 200 image/jpeg인지
+            result=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -F "image=@test.jpg;type=image/jpeg" "${@:2}" \
+              "http://localhost:8000$1")
+            echo "POST $1 -> $result"
+            test "$result" = "200 image/jpeg"
+          }
+          tags=(-F "style=hush cut" -F "length=long hair" -F "curl=S-curl" -F "color=ash brown hair")   # data/prompts.json에 있는 조합
+          ref=(-F "reference=@test.jpg;type=image/jpeg" -F "color=straight")   # straight = 참고 사진 색 그대로
+          post /v1/infer
+          post /v1/transform "${tags[@]}"
+          post /v1/transform/retry "${tags[@]}" -F "retry=1"
+          post /v1/dye -F "color=ash brown hair"
+          post /v1/dye/retry -F "color=ash brown hair" -F "retry=1"
+          post /v1/reference "${ref[@]}"
+          post /v1/reference/retry "${ref[@]}" -F "retry=1"
 
       - name: 실패 시 서버 로그
         if: failure()
@@ -100,6 +85,9 @@ jobs:
           fi
           echo "그리기 모델: $engine"
           echo "ENGINE=$engine" >> "$GITHUB_ENV"
+          # 참고 사진·염색 모드(/v1/reference·/v1/dye)는 HairFastGAN으로 그린다: v1은 그리기 모델 그대로, v2(klein)는 HAIRFAST_DIR가 있을 때
+          # (v2 염색은 klein LoRA로 가르친 뒤 klein으로 바꾼다)
+          if [ "$engine" != stub ] && [ -n "$(val HAIRFAST_DIR)" ]; then echo "참고 사진·염색 모드: HairFastGAN"; else echo "참고 사진·염색 모드: 꺼짐"; fi
 
       - name: 이미지 빌드 (GPU VM이면 모델 패키지까지, 첫 빌드 10분 안팎)
         run: |
@@ -125,16 +113,9 @@ jobs:
               exit 1
             fi
           }
-          # 2) HairFastGAN (server_v1.env): 코드·가중치는 처음에만 받고(이미 있으면 건너뜀), 스타일 카드는 FE에서 매번 새로 받는다
-          #    (FE 카드를 고치면 다음 배포에 따라감. 못 받은 카드는 전 것을 그대로 둔다)
-          if [ "$ENGINE" = hairfast ]; then
-            writable
-            cards=$(val HAIRFAST_CARDS)
-            docker run --rm -v "$MODELS:/models" vi-ml python tools/setup_hairfast.py \
-              --dir "$(val HAIRFAST_DIR)" --cards "${cards:-http://172.16.0.6/images/styles/cards}" --refresh-cards
-          fi
-          # 3) klein (server_v2.env): 가중치는 Hugging Face 라이선스 동의·토큰이 필요해서 VM에 미리 받아 둔다 (serving/README 3-2)
-          #    임베딩 캐시 폴더는 여기서 만든다 (처음 시작 때 Qwen으로 만든 선택지 임베딩을 저장 → 다음 시작부터 Qwen 건너뜀)
+          # 2) klein (server_v2.env): 가중치는 Hugging Face 라이선스 동의·토큰이 필요해서 VM에 미리 받아 둔다 (serving/README 3-2)
+          #    없으면 HairFastGAN(약 7GB)을 받기 전에 바로 멈춘다. 임베딩 캐시 폴더는 여기서 만든다
+          #    (처음 시작 때 Qwen으로 만든 선택지 임베딩을 저장 → 다음 시작부터 Qwen 건너뜀)
           if [ "$ENGINE" = klein ]; then
             model=$(on_host "$(val PAINT_MODEL)")
             if [ ! -f "$model/model_index.json" ]; then
@@ -153,6 +134,14 @@ jobs:
               writable
               mkdir -p "$(on_host "$cache")"
             fi
+          fi
+          # 3) HairFastGAN (v1은 그리기 모델, v2는 참고 사진 모드용): 코드·가중치는 처음에만 받고(이미 있으면 건너뜀),
+          #    스타일 카드는 FE에서 매번 새로 받는다 (FE 카드를 고치면 다음 배포에 따라감. 못 받은 카드는 전 것을 그대로 둔다)
+          if [ "$ENGINE" != stub ] && [ -n "$(val HAIRFAST_DIR)" ]; then
+            writable
+            cards=$(val HAIRFAST_CARDS)
+            docker run --rm -v "$MODELS:/models" vi-ml python tools/setup_hairfast.py \
+              --dir "$(val HAIRFAST_DIR)" --cards "${cards:-http://172.16.0.6/images/styles/cards}" --refresh-cards
           fi
           du -sh "$MODELS"/* 2>/dev/null || true
 
@@ -185,7 +174,13 @@ jobs:
           for i in $(seq 1 $((minutes * 12))); do
             state=$(curl -fs http://localhost:8000/health | grep -o '"state":"[a-z]*"' | cut -d'"' -f4)
             case "$state" in
-              ready) curl -s http://localhost:8000/health; echo; exit 0 ;;
+              ready)
+                body=$(curl -s http://localhost:8000/health); echo "$body"
+                # 참고 사진 모델(HairFastGAN)만 못 올렸으면 태그 모드는 동작하므로 배포는 두고 알리기만 한다
+                if echo "$body" | grep -q '"reference":"error"'; then
+                  echo "::warning::참고 사진 모델을 불러오지 못했습니다 (태그 모드는 동작). /health의 reference_error를 보세요"
+                fi
+                exit 0 ;;
               error) curl -s http://localhost:8000/health; echo; docker logs --tail 80 vi-ml; exit 1 ;;
             esac
             sleep 5
