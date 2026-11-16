@@ -29,11 +29,11 @@
 - **참고 사진 모드 (`/v1/reference`):** 원본 사진(`image`, 손님 얼굴)과 참고 사진(`reference`, 머리를 가져올 사람)을 받아, 참고 사진의 머리 모양·색을 원본 사진에 옮깁니다(3-4). `color`가 `straight`(기본)면 참고 사진 색 그대로이고, 컬러(modelTag)를 고르면 머리 모양은 참고 사진대로 두고 색만 그 컬러로 바꿉니다. `color`는 꼭 보내야 해서, 색을 바꾸지 않을 때도 빈 값 대신 `straight`를 보냅니다(대소문자·띄어쓰기는 무시). 두 사진 모두 `/v1/transform`처럼 512×512로 맞추고, 참고 사진에도 얼굴이 보여야 합니다. `output=sheet`면 오려낸 참고 사진과 HairFastGAN 입출력을 한 장으로, `cutout=false`면 오려내지 않고 넘깁니다(비교 시험용). 오류는 원본·참고 사진에서 얼굴을 못 찾거나 참고 사진에서 머리카락을 못 찾거나 목록에 없는 컬러면 422, 참고 사진 모드가 없는 설정(klein인데 `HAIRFAST_DIR` 없음)이거나 참고 사진 모델만 불러오지 못했으면 503입니다. `/health`의 `reference`가 `hairfast`면 켜진 것이고, `error`면 이유가 `reference_error`에 있습니다(이때도 태그 모드는 동작). 응답 헤더 `X-Cutout`(`yes`·`no`)으로 실제로 오려냈는지 봅니다.
 - **염색 모드 (`/v1/dye`):** 사진과 컬러를 받아 머리 모양은 그대로 두고 색만 바꿉니다(3-5). style·length·curl은 받지 않습니다(보내도 무시). 컬러가 비었거나 목록에 없거나, 사진에서 머리카락을 못 찾으면(사진의 1% 미만) 422입니다. `/health`의 `dye`로 이 모드를 그리는 모델을 봅니다.
 - **재생성 (`/v1/{연산}/retry`):** 처음 요청은 `/v1/transform`·`/v1/dye`·`/v1/reference`로, 재시도할 때마다 같은 칸에 재시도 횟수 `retry`(BE가 셈)를 더해 `/retry`로 보냅니다. 처음 요청은 그리는 모델의 기본 씨앗(HairFastGAN 3407, klein `PAINT_SEED` 기본 0), 재생성은 42 + `retry`(없으면 42)라서 둘의 그림이 다릅니다. 쓴 씨앗은 응답 헤더 `X-Seed`로 돌아옵니다. 같은 사진·입력·씨앗이면 언제나 같은 그림입니다(3-6).
-- `/health`는 서버가 떠 있으면 항상 200입니다(BE·FE·CI가 `status`를 봅니다). 모델은 서버가 뜬 뒤 백그라운드에서 올리므로, 다 올라왔는지는 `state`가 `ready`인지로 봅니다. 응답에는 단계별 적재 시간, 조합 수, 임베딩 RAM, GPU 메모리도 들어 있습니다.
+- `/health`는 서버가 떠 있으면 항상 200입니다(BE·FE·CI가 `status`를 봅니다). 모델은 서버가 뜬 뒤 백그라운드에서 올리므로, 다 올라왔는지는 `state`가 `ready`인지로 봅니다. 응답에는 단계별 적재 시간, 조합 수, 임베딩 RAM, GPU 메모리, 프로세스 RAM(`ram_mb`), v2의 GPU 자리(`gpu_slot`: 지금 GPU에 있는 그리기 모델, 바꿔 올린 횟수, 5-1)도 들어 있습니다.
 
 | `/v1/transform` 응답 | 뜻 |
 |---|---|
-| 200 | 성공. 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`(받은 태그 그대로), `X-Elapsed-Ms`(처리 시간), `X-Models`(쓴 모델), `X-Seed`(쓴 씨앗) |
+| 200 | 성공. 헤더 `X-Style`·`X-Length`·`X-Curl`·`X-Color`(받은 태그 그대로), `X-Elapsed-Ms`(처리 시간), `X-Models`(쓴 모델), `X-Seed`(쓴 씨앗), `X-Memory`(그린 직후 GPU·RAM, 5-1) |
 | 400 | 이미지 파일을 읽을 수 없음 |
 | 422 | 태그가 빠졌거나 비었음, 조합 JSON에 없는 조합, 얼굴을 찾지 못함(HairFastGAN), 참고 사진 없음 |
 | 503 | 모델을 불러오는 중(`Retry-After: 30`)이거나 불러오지 못함 (`/health`의 `error`) |
@@ -60,6 +60,7 @@ curl -o retry.jpg -F "image=@face.jpg;type=image/jpeg" -F "style=hush cut" -F "l
    - **klein:** Qwen3-4B(텍스트 인코더)만 먼저 올려 선택 조합 1,672개와 염색 문장 19개를 한 번에 인코딩하고, 결과를 CPU RAM에 fp16으로 얼려 둡니다. 그다음 Qwen을 내리고 klein 4B transformer를 fp16으로 올립니다. 팀 LoRA는 CPU에서 fp16 가중치에 합친 뒤 GPU로 옮깁니다. VAE는 fp32입니다(3-2).
    - **hairfast:** HairFastGAN을 올립니다(3-3). 참고 사진·염색 모드도 이것으로 그립니다.
    - klein이고 `HAIRFAST_DIR`가 있으면 참고 사진 모드용 HairFastGAN을 klein 다음에 올립니다(3-4). 이것만 실패하면 선택·염색 모드는 그대로 쓰고, 참고 사진 모드만 503이 됩니다(`/health`의 `reference_error`).
+   - GPU가 있으면 그다음 두 그리기 모델의 원본을 CPU RAM에 복사하고 GPU에는 klein만 남깁니다(GPU 자리, 5-1).
 3. 경계 모델(SegFormer-B5)을 `SEG_DEVICE`(auto: GPU가 있으면 GPU, 없으면 CPU)에 올립니다.
 
 **요청마다 (`/v1/transform`)**
@@ -71,7 +72,7 @@ curl -o retry.jpg -F "image=@face.jpg;type=image/jpeg" -F "style=hush cut" -F "l
 
 **요청마다 (`/v1/dye`)** klein(v2): 사진 → 머리카락 찾기(머리가 사진의 1% 미만이면 422) → 원본 사진 그대로 + 염색 문장으로 그리기 → 그린 512×512 그대로. HairFastGAN(v1): 사진 → 머리카락 찾기 → 얼굴 맞추기(FFHQ 1024) → HairFastGAN(얼굴, 모양 참고 = 손님 사진 그대로, 색 참고 = 손님 머리를 hexCode로 칠한 사진) → 원래 자리로 되돌려 원본과 섞기(`HAIRFAST_PASTE`) → 원래 크기로.
 
-GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE 워커도 기본으로 한 건씩 보냅니다(`WORKER_CONCURRENCY=1`).
+GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE 워커도 기본으로 한 건씩 보냅니다(`WORKER_CONCURRENCY=1`). v2는 그리기 직전에 그 모드의 모델이 GPU에 없으면 바꿔 올립니다(선택·염색 = klein, 참고 사진 = HairFastGAN, 5-1).
 
 ## 3. 모델이 오면 (이식 방법)
 
@@ -85,7 +86,7 @@ GPU는 한 번에 한 요청만 씁니다(lock, 모든 모드가 같이 씀). BE
 | `server_v2.env` | `klein` | 선택 모드: 학습 규칙으로 지운 사진 + 조합 글자 임베딩 → klein 4B 증류판 + 팀 LoRA(fp16) → 그린 그림 그대로. 염색 모드: 원본 사진 + 염색 문장 → klein(3-5). 글자는 시작할 때 1,672 + 19개를 RAM에 만들어 둠. 참고 사진 모드는 함께 올린 HairFastGAN(3-4) | `PAINT_MODEL=/models/FLUX.2-klein-4B`, `PAINT_LORA`, `PAINT_STORAGE_DTYPE=float16`, `EMBED_CACHE_DIR`, `PASTE_BACK=0`, 참고 사진 모드용 `HAIRFAST_DIR`·`HAIRFAST_PASTE` |
 
 - 두 방식 모두 경계 모델(`SEG_CHECKPOINT`), Swagger의 FE 흉내(`app/mock.py`, 512×512), 조합 JSON, 시험 묶음, 참고 사진 모드(HairFastGAN)는 같이 씁니다. 바뀌는 것은 선택·염색 모드의 그리기 모델, 지우는 규칙, 섞는 법입니다.
-- v2는 klein과 HairFastGAN을 둘 다 GPU에 올립니다. 평소 약 7.9GiB(klein fp16 7.53 + SegFormer 0.32, A100에서 T4 조건 흉내)에 HairFastGAN 5.13GiB가 더해지고, 세 모델이 있을 때 klein 단계 최대는 15.28GiB(VI의 `HANDOVER_3model_serving.md` 실측)라 ECC가 꺼진 T4(15.56GiB)에서만 들어갑니다. HairFastGAN을 평소 CPU RAM에 두고 참고 사진 요청 때만 GPU로 올리는 방식(같은 문서 5절 A)은 아직 정하지 않아 넣지 않았습니다.
+- v2는 GPU에 그리기 모델을 하나만 둡니다(GPU 자리, 5-1). 세 모델을 함께 두면 참고 사진 요청 중 최대가 15.04GiB(VI의 `HANDOVER_3model_serving.md` 실측)라 T4 한도(ECC 켜짐 약 14.75 / 꺼짐 15.56GiB)에 걸립니다(2026-11-16 T4: 선택 모드 다음 참고 사진 모드에서 500 "VRAM이 부족합니다"). 그래서 두 모델의 원본을 RAM에 두고, 모드가 바뀔 때만 바꿔 올립니다.
 - klein은 첫 시작(또는 글자가 바뀐 뒤)에 글자 1,691개를 Qwen으로 인코딩해서 오래 걸립니다(T4 약 12분 추정: Qwen 약 8분 + klein·LoRA 약 2.5분 + HairFastGAN 1분. 배포는 20분까지 기다림). `EMBED_CACHE_DIR`에 저장해 두면 다음 시작부터는 파일에서 바로 읽습니다.
 - v2는 `PASTE_BACK=0`입니다(2026-11-16 결정). klein이 그린 512×512를 그대로 돌려주므로 얼굴·옷·배경도 klein이 다시 그린 것이고, 선택 모드에서는 지운 자리(사진의 32~48%)가 회색 스튜디오 배경처럼 그려집니다. `PASTE_BACK=1`이면 바뀐 곳만 원본에 붙입니다.
 
@@ -247,9 +248,37 @@ klein 4B에서는 글자 하나의 임베딩이 512토큰 × 7,680차원(Qwen3-4
 | VAE | GPU | fp32 0.31GiB | |
 | 계산 중 메모리 (512×512) | GPU | 참고 사진 VAE 인코딩 +0.62 / 그리기 +0.64 / VAE 디코딩 +0.75GiB | 참고 사진 토큰이 더해져 그림 토큰이 2배 |
 | SegFormer-B5 | GPU 또는 CPU | GPU 0.32GiB / CPU RAM 1.2GB | 6장 |
-| HairFastGAN (참고 사진 모드) | GPU | 5.13GiB | v2도 함께 상주 (요청 때만 올리는 A안은 아직 없음) |
+| HairFastGAN (참고 사진 모드) | 참고 사진 요청 때만 GPU | 5.13GiB | v2: 그동안 klein은 GPU에서 내림 (5-1) |
+| 그리기 모델 원본 (v2 GPU 자리) | CPU RAM | klein 약 7.4 + HairFastGAN 약 5.1GiB | 시작할 때 한 번 복사. 바꿔 올릴 때 여기서 GPU로 |
 
-숫자는 A100에서 T4 조건을 흉내 내 잰 값입니다(VRAM 상한 15.56GiB, flash attention·TF32 끔, A100 `HANDOVER_ml_server_v2plus.md` 2절). HairFastGAN 없이 512×512 요청 중 최대는 8.62GiB(실사용), 캐시 포함 10.03GiB이고, inf/NaN은 306장 중 0장이었습니다. HairFastGAN까지 상주하면 klein 단계 최대가 15.28GiB(VI `HANDOVER_3model_serving.md` 실측)라 ECC가 꺼진 T4에서만 들어갑니다. T4에서 다시 잽니다. 서버 적재 중 RAM은 transformer 크기(fp16 7.22GiB)와 LoRA 합치기만큼 잠깐 더 필요합니다.
+숫자는 A100에서 T4 조건을 흉내 내 잰 값입니다(VRAM 상한 15.56GiB, flash attention·TF32 끔, A100 `HANDOVER_ml_server_v2plus.md` 2절). HairFastGAN 없이 512×512 요청 중 최대는 8.62GiB(실사용), 캐시 포함 10.03GiB이고, inf/NaN은 306장 중 0장이었습니다. HairFastGAN까지 상주하면 klein 단계 최대가 15.28GiB(VI `HANDOVER_3model_serving.md` 실측)라 ECC가 꺼진 T4에서만 들어가서, v2는 GPU 자리(5-1)로 둘을 번갈아 올립니다. T4에서 다시 잽니다. 서버 적재 중 RAM은 transformer 크기(fp16 7.22GiB)와 LoRA 합치기만큼 잠깐 더 필요합니다.
+
+### 5-1. GPU 자리 (v2: klein ↔ HairFastGAN, `app/gpu_slot.py`)
+
+v2는 klein(선택·염색)과 HairFastGAN(참고 사진)을 같이 쓰지만, GPU에는 한 번에 하나만 둡니다.
+
+1. **시작할 때:** 두 모델을 GPU에 올리는 동안 새로 생긴 GPU 텐서를 모델별로 모두 잡습니다(gc). HairFastGAN은 BiSeNet을 클래스 속성(`FaceParsing.bise_net`)에 두는 등 객체 밖에도 GPU 텐서가 있어서, 객체를 따라가며 찾으면 놓칩니다(CPU 확인: 진짜 HairFastGAN 텐서 5,077개를 잡았고 BiSeNet 191개는 gc로만 찾음). 잡은 텐서를 저장소 단위로 CPU RAM에 원본으로 복사하고, 둘 다 내린 뒤 klein만 원본에서 다시 올립니다.
+2. **요청마다:** 그리기 직전에 그 모드의 모델이 GPU에 없으면 바꿔 올립니다. 내리기는 텐서가 RAM 원본을 가리키게 돌리고 GPU 사본을 버리는 것이라 약 0초이고, 올리기는 원본을 GPU로 복사합니다(HairFastGAN 5.13GiB 0.45초 실측, klein 약 0.65초 추정, T4에서 다시 잼). 같은 모드가 이어지면 옮기지 않습니다.
+
+| | 값 |
+|---|---|
+| GPU (선택·염색 중) | 약 7.9GiB(klein + SegFormer) + 계산 중 약 2GiB |
+| GPU (참고 사진 중) | 약 5.5GiB(HairFastGAN + SegFormer) + 계산 중 약 2GiB |
+| RAM | 원본 약 12.5GiB가 늘어 약 28GiB (VM 54GB) |
+| 시간 | 모드가 바뀌는 첫 요청만 바꿔 올리는 만큼 늘어남. 시작은 원본 복사로 약 10초 늘어남 (추정) |
+
+- **같은 그림:** klein도 시작할 때 원본에서 다시 올려 두므로, 바꿔 올린 적이 있든 없든 같은 요청이면 그림이 바이트까지 같습니다. 불러온 그대로의 가중치와 새 사본은 메모리 주소 정렬이 달라서, CPU에서는 그림이 최대 6(0~255) 달랐습니다.
+- **실패:** 올리다 VRAM이 모자라면 그 요청만 500이고 모두 원본으로 되돌린 뒤 다음 요청에서 다시 올립니다. 시작할 때 자리를 나누지 못하면 둘 다 GPU에 둔 채로 계속 쓰고, 이유를 `/health`의 `gpu_slot.error`에 적습니다.
+- **보는 법:** `/health`의 `gpu_slot`(`on_gpu`·`swaps`·`last`·`ram_copy_mb`)과 `ram_mb`, 응답 헤더 `X-Memory`를 봅니다. `X-Memory`는 그린 직후 값입니다(MiB): `gpu_mb`(GPU에 있는 텐서), `gpu_peak_mb`(이 요청 중 최대), `gpu_reserved_mb`, `gpu_left_mb`(그리기 전보다 늘어난 양, 0이어야 함), `ram_mb`, `on_gpu`, `swap_ms`. 서버 로그에도 같은 값이 남습니다.
+- **반복 요청 검사:** 배포한 뒤 내 PC에서 SSH 터널로 돌립니다. 선택 → 재생성 → 염색 → 참고 사진 → 재생성 → 염색 → 선택을 여러 번 보내고, 같은 모델이 GPU에 있을 때 `gpu_mb`가 늘 같은지, `gpu_left_mb`가 0인지, 요청 중 최대가 GPU 전체보다 512MiB 넘게 적은지, RAM이 늘지 않는지, 같은 요청이면 같은 그림인지 봅니다. 실패가 있으면 종료 코드가 1입니다.
+
+```powershell
+.venv\Scripts\python tools\check_memory.py --server http://localhost:8000 `
+    --photo D:\projects\MS\VI\Learn\example\ex1.jpeg --reference D:\projects\MS\VI\Learn\example\ex2.jpeg `
+    --cycles 3 --out D:\projects\MS\VI\A100\check_mem_t4
+```
+
+- 이 PC(GPU 없음)에서는 GPU를 CPU 사본으로 흉내 내서 확인했습니다(2026-11-16). 부품 시험 19개(20번 반복해도 흉내 장치 메모리가 올린 모델 크기와 바이트까지 같음, 올리다 실패해도 사본이 남지 않음)와, 작은 klein + HairFastGAN 흉내(1GiB) + 진짜 SegFormer 서버에 이 도구 4묶음 28건을 돌려 GPU 판정(흉내)·RAM·같은 그림이 모두 통과했습니다. 진짜 GPU 값은 T4에서 확인합니다.
 
 ## 6. 경계 모델: GPU 상주 vs CPU 상주
 

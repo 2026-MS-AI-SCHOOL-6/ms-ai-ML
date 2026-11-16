@@ -6,6 +6,7 @@
      klein:    Qwen으로 모든 조합·염색 글자를 인코딩 → RAM에 얼려 두고 Qwen 내리기 → klein 4B + 팀 LoRA 올리기
                (CPU에서 fp16에 LoRA를 합친 뒤 GPU로. PAINT_STORAGE_DTYPE 기본 fp16 저장 + fp16 계산)
                HAIRFAST_DIR가 있으면 참고 사진 모드용 HairFastGAN도 올린다 (server_v2.env)
+               → GPU가 있으면 두 그리기 모델의 원본을 RAM에 두고 GPU에는 klein만 남긴다 (GPU 자리, app/gpu_slot.py)
      hairfast: HairFastGAN 올리기 (v1: 세 모드를 이것 하나로, server_v1.env)
      stub:     모델 없음 (세 모드 모두 스텁)
   3) 경계 모델 올리기 (SEG_DEVICE: auto면 GPU가 있을 때 GPU, 없으면 CPU)
@@ -24,6 +25,8 @@
     재생성(/v1/{연산}/retry)은 42 + 재시도 횟수(retry, 없으면 0)라서 처음 요청과 그림이 다르다. 쓴 씨앗은 응답 헤더 X-Seed.
     klein은 씨앗마다 다른 그림, HairFastGAN은 머리결 정도만 다르다
   GPU는 한 번에 한 요청만 쓴다 (lock, 모든 모드가 같이 씀). BE 워커도 기본 1건씩 보낸다.
+  GPU 자리 (v2): 그리기 직전에 그 모드의 모델이 GPU에 없으면 바꿔 올린다 (선택·염색 = klein, 참고 사진 = HairFastGAN).
+    같은 모드가 이어지면 옮기지 않는다. 요청마다 GPU·RAM 사용량을 응답 헤더 X-Memory로 돌려준다 (tools/check_memory.py)
   같은 사진이 다시 오면(재생성, 반복 시험, 전체 조합) 머리카락 찾기 결과를 다시 쓴다 (사진·참고 사진 각각 마지막 하나만 기억).
 """
 
@@ -33,12 +36,13 @@ import logging
 import random
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image
 
 from .config import Settings
+from .gpu_slot import GpuSlot, MiB, Parked, capture, rss_bytes
 from .hair_ops import convex_fill, cutout, dilate, paste_back, remove_hair, scaled_px, work_size
 from .painter import KleinPainter, PaintError, PaintJob, PaintOutput, StubPainter, load_ram_bytes
 from .prompts import Catalog, PromptBank, build_bank, load_catalog, load_dye_prompts, load_prompts, render
@@ -87,6 +91,8 @@ class Stages:
     seg_ms: int
     paint_ms: int
     seed: int = 0          # 쓴 씨앗 (처음 요청: 모델의 기본 씨앗, 재생성: 42 + 재시도 횟수)
+    swap_ms: int = 0       # GPU 자리: 그리기 모델을 바꿔 올리는 데 쓴 시간 (안 옮겼으면 0)
+    memory: dict = field(default_factory=dict)  # 그린 직후 메모리 (응답 헤더 X-Memory)
 
 
 @dataclass
@@ -106,6 +112,8 @@ class RefStages:
     cut_applied: bool = False   # 참고 사진을 실제로 오려냈는지 (응답 헤더 X-Cutout)
     color: str = ""             # 고른 컬러 modelTag (비었으면 참고 사진 색 = API의 straight)
     seed: int = 0               # 쓴 씨앗 (처음 요청: 모델의 기본 씨앗, 재생성: 42 + 재시도 횟수)
+    swap_ms: int = 0            # GPU 자리: 그리기 모델을 바꿔 올리는 데 쓴 시간 (안 옮겼으면 0)
+    memory: dict = field(default_factory=dict)  # 그린 직후 메모리 (응답 헤더 X-Memory)
 
 
 def pick_engine(s: Settings) -> str:
@@ -155,6 +163,8 @@ class Engine:
         self.painter = StubPainter()
         self.ref_painter = None  # 참고 사진 모드 (HairFastGAN). hairfast면 painter와 같은 것, klein이면 따로 올린 것
         self.ref_error: str | None = None  # klein과 함께 올리던 참고 사진 모델이 실패한 이유 (태그 모드는 그대로 동작)
+        self.slot: GpuSlot | None = None   # GPU 자리 (v2 + GPU): klein과 HairFastGAN 중 하나만 GPU에
+        self.slot_error: str | None = None  # GPU 자리를 나누지 못한 이유 (그때는 둘 다 GPU에 둔 채로 쓴다)
         self.segmenter = NoSegmenter()
         self.lock = threading.Lock()
         self.torch = None  # 적재 스레드가 다 불러온 뒤에만 넣는다 (불러오는 중인 모듈을 다른 스레드가 쓰면 오류)
@@ -193,17 +203,7 @@ class Engine:
                 self.torch = self._step("PyTorch 불러오기", lambda: importlib.import_module("torch"))
 
             if engine == "klein":
-                if not s.paste_back:
-                    log.info("PASTE_BACK=0: klein이 그린 그림을 그대로 돌려줍니다 (v2 결정: 얼굴·옷·배경도 klein이 다시 그림). "
-                             "바뀐 곳만 원본에 붙이려면 PASTE_BACK=1")
-                reserve = load_ram_bytes(s)
-                self.bank = self._step("글자 인코딩 (Qwen → RAM, 끝나면 Qwen 내림)", lambda: build_bank(
-                    prompts, s.paint_model, s.prompt_max_tokens, s.text_compute_dtype, s.text_batch,
-                    s.embed_cache_dir, reserve))
-                self.painter = self._step(f"그리기 모델 적재 ({s.paint_storage_dtype} 저장 + {s.paint_compute_dtype} 계산)",
-                                          lambda: KleinPainter(s))
-                if s.hairfast_dir:
-                    self._load_reference(s)
+                self._load_klein(s, prompts)
             else:
                 self.bank = PromptBank(prompts)
                 if engine == "hairfast":
@@ -227,6 +227,70 @@ class Engine:
             log.exception("모델 적재 실패 (%s)", self.stage)
             self.error = f"{type(e).__name__}: {e}"
             self.state = "error"
+
+    def _load_klein(self, s: Settings, prompts: list) -> None:
+        """v2: 글자 인코딩 → klein → (HAIRFAST_DIR가 있으면) HairFastGAN → (GPU가 있으면) GPU 자리 나누기.
+        GPU 자리를 나눌 때는 두 모델을 불러오는 동안 새로 생긴 GPU 텐서를 모델별로 잡아 둔다 (gpu_slot.capture)"""
+        if not s.paste_back:
+            log.info("PASTE_BACK=0: klein이 그린 그림을 그대로 돌려줍니다 (v2 결정: 얼굴·옷·배경도 klein이 다시 그림). "
+                     "바뀐 곳만 원본에 붙이려면 PASTE_BACK=1")
+        reserve = load_ram_bytes(s)
+        self.bank = self._step("글자 인코딩 (Qwen → RAM, 끝나면 Qwen 내림)", lambda: build_bank(
+            prompts, s.paint_model, s.prompt_max_tokens, s.text_compute_dtype, s.text_batch,
+            s.embed_cache_dir, reserve))
+        device = self._slot_device()
+        with capture(self.torch, device) as klein_tensors:
+            self.painter = self._step(f"그리기 모델 적재 ({s.paint_storage_dtype} 저장 + {s.paint_compute_dtype} 계산)",
+                                      lambda: KleinPainter(s))
+        if not s.hairfast_dir:
+            return
+        with capture(self.torch, device) as hf_tensors:
+            self._load_reference(s)
+        if device is not None and self.ref_painter is not None:
+            self._make_slot(device, klein_tensors, hf_tensors)
+
+    def _slot_device(self) -> str | None:
+        """GPU 자리를 나눌 장치: klein과 HairFastGAN을 함께 쓰고 CUDA가 있을 때만 cuda (아니면 나누지 않음).
+        GPU 없는 PC의 시험은 이것을 cpu로 바꿔 끼워 CPU 사본으로 흉내 낸다"""
+        torch = self.torch
+        return "cuda" if self.s.hairfast_dir and torch is not None and torch.cuda.is_available() else None
+
+    def _make_slot(self, device: str, klein_tensors: list, hf_tensors: list) -> None:
+        """두 그리기 모델의 원본을 RAM에 복사하고 GPU에는 klein만 남긴다 (app/gpu_slot.py. klein도 원본에서 다시 올린다).
+        실패하면 둘 다 GPU에 둔 채로 계속한다 (선택·염색 모드는 그대로, 참고 사진 요청은 VRAM이 모자랄 수 있음.
+        이유는 /health의 gpu_slot.error)"""
+        torch = self.torch
+        parked: list[Parked] = []
+
+        def build() -> GpuSlot:
+            before = self._gpu_mb()
+            parked.append(Parked(torch, self.painter.name, klein_tensors, device))
+            parked.append(Parked(torch, self.ref_painter.name, hf_tensors, device))
+            slot = GpuSlot(torch, parked, keep=self.painter.name)
+            after = self._gpu_mb()
+            for p in parked:
+                storages, tensors = p.counts()
+                log.info("GPU 자리: %s 원본 %dMiB를 RAM에 둠 (저장소 %d개, 텐서 %d개)", p.name, p.nbytes // MiB, storages, tensors)
+            hf_mb = parked[1].nbytes // MiB
+            if before is not None and after is not None:
+                log.info("GPU 자리: %s를 GPU에서 내림 (GPU %dMiB → %dMiB)", parked[1].name, before, after)
+                if before - after < hf_mb - 64:  # 내린 양이 원본보다 적으면 못 찾은 텐서가 GPU에 남은 것
+                    log.warning("GPU 자리: %s %dMiB 중 %dMiB만 GPU에서 내려갔습니다 (못 찾은 텐서가 GPU에 남음)",
+                                parked[1].name, hf_mb, before - after)
+            return slot
+
+        try:
+            self.slot = self._step("GPU 자리 나누기 (그리기 모델 원본을 RAM에 복사, GPU에는 klein만)", build)
+        except Exception as e:
+            log.exception("GPU 자리를 나누지 못했습니다. klein과 HairFastGAN을 둘 다 GPU에 둔 채로 씁니다")
+            self.slot_error = f"{type(e).__name__}: {e}"
+            for p in parked:  # 내리다 멈췄으면 다시 올려 예전 상태(둘 다 GPU)로 되돌린다
+                if not p.on_device:
+                    try:
+                        p.acquire()
+                    except Exception:
+                        log.exception("%s를 GPU에 다시 올리지 못했습니다 (그 모델이 그리는 모드는 실패합니다. 서버를 다시 띄우세요)",
+                                      p.name)
 
     def _load_reference(self, s: Settings) -> None:
         """v2(klein)의 참고 사진 모드용 HairFastGAN (선택·염색 모드는 klein이 그린다).
@@ -271,6 +335,13 @@ class Engine:
             info["reference_error"] = self.ref_error
         if self.batch is not None:  # 시험 묶음이 도는 중 (/v1/test/styles·colors)
             info["batch"] = dict(self.batch)
+        rss = rss_bytes()
+        if rss is not None:
+            info["ram_mb"] = rss // MiB  # 프로세스 RAM (RSS)
+        if self.slot is not None:  # GPU 자리 (v2): 지금 GPU에 있는 그리기 모델과 바꿔 올린 기록
+            info["gpu_slot"] = self.slot.describe()
+        elif self.slot_error:
+            info["gpu_slot"] = {"error": self.slot_error}
         torch = self.torch  # 스텁 모드에서는 torch를 불러오지 않는다
         try:
             if torch is not None and torch.cuda.is_available():
@@ -444,12 +515,52 @@ class Engine:
             self._ref_prep = ((key, enabled), masks, cut, notes)
         return self._ref_prep[1], self._ref_prep[2], list(self._ref_prep[3])
 
-    def _vram_error(self, e: Exception) -> None:
+    def _vram_error(self, e: Exception, mode: str) -> None:
         """VRAM 부족이면 캐시를 비우고 알아보기 쉬운 오류로 바꾼다 (아니면 그대로 둔다)"""
         torch = self.torch
         if torch is not None and isinstance(e, torch.cuda.OutOfMemoryError):
             torch.cuda.empty_cache()
-            raise PaintError("VRAM이 부족합니다. PAINT_SIZE를 줄이거나 SEG_DEVICE=cpu로 바꿔 보세요") from e
+            total = torch.cuda.get_device_properties(0).total_memory // MiB
+            hint = " PAINT_SIZE를 줄이면 klein이 덜 씁니다." if mode != "reference" else ""
+            raise PaintError(f"VRAM이 부족합니다 ({MODES[mode]}, GPU {self._gpu_mb():,}/{total:,}MiB 사용 중). "
+                             f"/health의 gpu·gpu_slot을 보세요.{hint}") from e
+
+    def _gpu_mb(self) -> int | None:
+        """지금 GPU에 있는 텐서 (MiB, CUDA가 없으면 None)"""
+        torch = self.torch
+        if torch is None or not torch.cuda.is_available():
+            return None
+        return torch.cuda.memory_allocated() // MiB
+
+    def _on_gpu(self, painter) -> int:
+        """GPU 자리: 그릴 모델이 GPU에 없으면 다른 그리기 모델을 내리고 올린다 → 옮긴 ms (안 옮겼으면 0). lock 안에서 부른다"""
+        if self.slot is None or painter.name not in self.slot.models:
+            return 0
+        return self.slot.use(painter.name)
+
+    def _mem_begin(self) -> None:
+        """요청 하나의 GPU 최대치를 새로 잰다. lock 안에서 부른다"""
+        torch = self.torch
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+
+    def _mem_end(self, swap_ms: int, gpu_before: int | None) -> dict:
+        """그린 직후의 메모리 (응답 헤더 X-Memory). lock 안에서 부른다. 이 요청의 GPU 텐서는 이미 놓은 뒤라 gpu_mb는
+        GPU에 있는 모델만큼이어야 하고, 같은 모델이 GPU에 있을 때마다 같아야 한다 (반복 요청 검사: tools/check_memory.py).
+        gpu_left_mb: 그리기 전(모델을 올린 뒤)보다 늘어난 양. 모델이 요청 중에 만든 텐서를 붙잡아 두면 0보다 크다"""
+        info = {}
+        gpu = self._gpu_mb()
+        if gpu is not None:
+            torch = self.torch
+            info.update(gpu_mb=gpu, gpu_peak_mb=torch.cuda.max_memory_allocated() // MiB,
+                        gpu_reserved_mb=torch.cuda.memory_reserved() // MiB, gpu_left_mb=gpu - gpu_before)
+        rss = rss_bytes()
+        if rss is not None:
+            info["ram_mb"] = rss // MiB
+        if self.slot is not None:
+            info["on_gpu"] = self.slot.active
+        info["swap_ms"] = swap_ms
+        return info
 
     def _paste(self, work: Image.Image, out: PaintOutput, removed) -> Image.Image:
         """PASTE_BACK=1이면 바뀐 곳(지운 머리 ∪ 새로 그린 머리)만 원본에 붙인다. 그 밖(얼굴·배경)은 원본 픽셀.
@@ -475,6 +586,7 @@ class Engine:
 
         with self.lock:
             try:
+                self._mem_begin()
                 t0 = time.perf_counter()
                 masks, hairless, removed = self._segment(work, key, klein_input=real_klein)
                 t1 = time.perf_counter()
@@ -482,19 +594,28 @@ class Engine:
                                embeds=self.bank.prompt_embeds(i) if real_klein else None,
                                negative=self.bank.negative_embeds() if real_klein else None,
                                work_key=key, seed=seed)
+                swap_ms = self._on_gpu(self.painter)
+                gpu_before = self._gpu_mb()
+                t_paint = time.perf_counter()
                 out = self.painter.run(job, self.segmenter)
                 final = self._paste(work, out, removed)
                 t2 = time.perf_counter()
+                memory = self._mem_end(swap_ms, gpu_before)
             except Exception as e:
-                self._vram_error(e)
+                self._vram_error(e, "transform")
                 raise
-        return Stages(work, masks, hairless, out, final, prompt,
-                      seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t1) * 1000), seed=seed)
+        return Stages(work, masks, hairless, out, final, prompt, seg_ms=round((t1 - t0) * 1000),
+                      paint_ms=round((t2 - t_paint) * 1000), seed=seed, swap_ms=swap_ms, memory=memory)
+
+    @staticmethod
+    def stage_info(st) -> dict:
+        """응답 헤더·로그에 쓰는 값 (Stages·RefStages)"""
+        return {"seg_ms": st.seg_ms, "swap_ms": st.swap_ms, "paint_ms": st.paint_ms, "seed": st.seed, "memory": st.memory}
 
     def transform(self, image: Image.Image, tags: dict, retry: int | None = None) -> tuple[Image.Image, dict]:
         """BE가 부르는 경로 (/v1/transform: retry=None, 재생성 /v1/transform/retry: retry=횟수): 받은 사진과 같은 크기의 결과"""
         st = self._run(image, tags, retry)
-        return self._fit(st, image), {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "prompt": st.prompt, "seed": st.seed}
+        return self._fit(st, image), {**self.stage_info(st), "prompt": st.prompt}
 
     def transform_stages(self, image: Image.Image, tags: dict, retry: int | None = None) -> Stages:
         """시험 묶음: 단계별 결과를 모두 돌려준다 (표 맨 위의 보낸 사진·경계 추출)"""
@@ -526,6 +647,7 @@ class Engine:
 
         with self.lock:
             try:
+                self._mem_begin()
                 t0 = time.perf_counter()
                 masks, hairless, removed = self._segment(work, key)
                 hair = float(masks.hair.mean())
@@ -535,19 +657,23 @@ class Engine:
                 job = PaintJob(work=work, hairless=hairless, hair=masks.hair, face=masks.face, tags={"color": color},
                                prompt=prompt, embeds=self.bank.prompt_embeds(i) if klein else None,
                                negative=self.bank.negative_embeds() if klein else None, work_key=key, seed=seed)
+                swap_ms = self._on_gpu(painter)
+                gpu_before = self._gpu_mb()
+                t_paint = time.perf_counter()
                 out = painter.run_dye(job, self.segmenter)
                 final = self._paste(work, out, removed)
                 t2 = time.perf_counter()
+                memory = self._mem_end(swap_ms, gpu_before)
             except Exception as e:
-                self._vram_error(e)
+                self._vram_error(e, "dye")
                 raise
-        return Stages(work, masks, hairless, out, final, prompt,
-                      seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t1) * 1000), seed=seed)
+        return Stages(work, masks, hairless, out, final, prompt, seg_ms=round((t1 - t0) * 1000),
+                      paint_ms=round((t2 - t_paint) * 1000), seed=seed, swap_ms=swap_ms, memory=memory)
 
     def dye(self, image: Image.Image, color: str, retry: int | None = None) -> tuple[Image.Image, dict]:
         """염색 모드 (/v1/dye): 머리 모양은 그대로 두고 색만 바꾼 결과 (받은 사진과 같은 크기)"""
         st = self._run_dye(image, color, retry)
-        return self._fit(st, image), {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "seed": st.seed}
+        return self._fit(st, image), self.stage_info(st)
 
     # ------------------------------------------------------------ 참고 사진 모드
 
@@ -564,6 +690,7 @@ class Engine:
 
         with self.lock:
             try:
+                self._mem_begin()
                 t0 = time.perf_counter()
                 masks, hairless, _ = self._segment(work, key)
                 ref_masks, cut, notes = self._cut_reference(ref, ref_key, cut_out)
@@ -573,22 +700,25 @@ class Engine:
                                tags={"color": color} if color else {}, prompt="", work_key=key, seed=seed,
                                reference=ref, reference_cut=cut, reference_hair=ref_masks.hair,
                                reference_key=ref_key + (b"cut" if cut is not None else b"raw"))
+                swap_ms = self._on_gpu(painter)
+                gpu_before = self._gpu_mb()
+                t_paint = time.perf_counter()
                 out = painter.run_reference(job, self.segmenter)
                 t2 = time.perf_counter()
+                memory = self._mem_end(swap_ms, gpu_before)
             except Exception as e:
-                self._vram_error(e)
+                self._vram_error(e, "reference")
                 raise
         return RefStages(work, masks, ref, ref_masks, cut if cut is not None else ref, out, out.image, notes,
-                         seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t1) * 1000), cut_applied=cut is not None,
-                         color=color, seed=seed)
+                         seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t_paint) * 1000),
+                         cut_applied=cut is not None, color=color, seed=seed, swap_ms=swap_ms, memory=memory)
 
     def reference(self, image: Image.Image, reference: Image.Image, color: str = "", cut_out: bool = True,
                   retry: int | None = None) -> tuple[Image.Image, dict]:
         """참고 사진 모드 (/v1/reference): 얼굴 사진에 참고 사진의 머리를 옮긴 결과 (얼굴 사진과 같은 크기).
         color가 비었으면(API의 straight) 참고 사진 색 그대로. cut_out=False면 참고 사진을 오려내지 않고 그대로 넘긴다 (비교 시험용)"""
         st = self._run_reference(image, reference, color, cut_out, retry)
-        return self._fit(st, image), {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "cutout": st.cut_applied,
-                                      "seed": st.seed}
+        return self._fit(st, image), {**self.stage_info(st), "cutout": st.cut_applied}
 
     def reference_stages(self, image: Image.Image, reference: Image.Image, color: str = "", cut_out: bool = True,
                          retry: int | None = None) -> RefStages:
