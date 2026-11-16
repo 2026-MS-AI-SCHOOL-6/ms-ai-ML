@@ -69,8 +69,8 @@ class Settings:
     seg_device: str               # auto(CUDA가 있으면 GPU 상주, 없으면 CPU 상주) | cuda | cpu
     seg_size: int                 # 모델 입력 크기 (학습과 같은 512)
     seg_tta: bool                 # 좌우 뒤집기 TTA (README의 최종 설정)
-    hair_dilate_px: int           # 지울 머리 영역을 넓히는 픽셀 (512 기준)
-    hair_fill: tuple[int, int, int]  # 지운 자리를 채울 색 (학습 데이터와 같아야 한다)
+    hair_dilate_px: int           # 지울 머리 영역을 넓히는 픽셀 (512 기준). klein 선택 모드는 쓰지 않음 (학습 규칙 app/service)
+    hair_fill: tuple[int, int, int]  # 지운 자리를 채울 색. klein 선택 모드는 쓰지 않음 (학습 규칙의 회색 128)
 
     # 2. 그리기 모델: auto면 PAINT_MODEL이 있을 때 klein, HAIRFAST_DIR가 있을 때 hairfast, 둘 다 없으면 stub
     paint_engine: str             # auto | stub | klein | hairfast
@@ -78,17 +78,18 @@ class Settings:
                                   # klein이면 참고 사진 모드(/v1/reference)용으로만 함께 올린다
     hairfast_paste: str           # face(생성본 + 원본 얼굴) | hair(머리만 붙이기) | full(생성본 그대로). app/hairfast.py 맨 위
 
-    # 2-1. FLUX.2 klein (9B·4B 모두 PAINT_MODEL 폴더대로. 임베딩 크기는 그 폴더의 text_encoder에서 읽는다)
+    # 2-1. FLUX.2 klein (v2는 4B 증류판. 임베딩 크기는 PAINT_MODEL 폴더의 text_encoder에서 읽는다)
     paint_model: Path | None      # diffusers 형식 폴더. 없으면 그리기를 스텁으로 한다
     paint_transformer: Path | None  # (선택) 따로 학습한 transformer 폴더·파일, fp8로 저장한 폴더
-    paint_lora: Path | None       # (선택) LoRA 파일. 시작할 때 합친 뒤 fp8로 바꾼다
-    paint_lora_scale: float
-    paint_compute_dtype: str      # 계산 dtype (T4는 bf16이 없어서 float16)
+    paint_lora: Path | None       # (선택) LoRA 파일. 시작할 때 CPU에서 fp16 가중치에 합친다
+    paint_lora_scale: float       # 1.0 (팀 LoRA는 파일 metadata의 r·alpha로 diffusers가 배율을 맞춘다)
+    paint_storage_dtype: str      # transformer 저장 dtype: float16(기본, 4B) | float8_e4m3fn(9B 때 쓰던 fp8) | bfloat16 | float32
+    paint_compute_dtype: str      # 계산 dtype (T4는 bf16이 없어서 float16). 저장과 다르면 층마다 올려 계산
     paint_steps: int
     paint_guidance: float
     paint_size: int               # 작업 해상도의 긴 변 상한 (16의 배수로 맞춘다)
     paint_seed: int               # klein 처음 요청의 씨앗. 같은 사진·조합이면 같은 결과. -1이면 매번 무작위 (재생성은 42 + retry)
-    paste_back: bool              # 바뀐 곳만 원본에 붙이기 (Ref/inference.md 4장)
+    paste_back: bool              # 바뀐 곳만 원본에 붙이기 (Ref/inference.md 4장). v2는 0: klein이 그린 그림 그대로
 
     # 3. 태그 → 글자 → Qwen 임베딩
     prompts_file: Path | None     # 가능한 조합을 모두 적은 서버 안 JSON
@@ -115,6 +116,7 @@ def load_settings() -> Settings:
         paint_transformer=_path("PAINT_TRANSFORMER"),
         paint_lora=_path("PAINT_LORA"),
         paint_lora_scale=_float("PAINT_LORA_SCALE", 1.0),
+        paint_storage_dtype=_text("PAINT_STORAGE_DTYPE", "float16"),
         paint_compute_dtype=_text("PAINT_COMPUTE_DTYPE", "float16"),
         paint_steps=_int("PAINT_STEPS", 4),
         paint_guidance=_float("PAINT_GUIDANCE", 1.0),

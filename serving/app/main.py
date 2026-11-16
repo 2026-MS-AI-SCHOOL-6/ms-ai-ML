@@ -135,8 +135,8 @@ app = FastAPI(
     title="ms-ai-ML 추론 서버",
     version="0.6.0",
     description=(
-        "머리카락 오려내기(SegFormer-B5) → 태그대로 새 머리 그리기 (FLUX.2 klein 4B, LoRA가 나오기 전까지는 HairFastGAN). "
-        "모델 준비 상태는 /health 의 state로 본다.\n\n"
+        "머리카락 오려내기(SegFormer-B5) → 새 머리 그리기. v2: 선택·염색은 FLUX.2 klein 4B + 팀 LoRA, 참고 사진은 HairFastGAN. "
+        "v1: 세 연산 모두 HairFastGAN. 모델 준비 상태는 /health 의 state로 본다.\n\n"
         "합성 연산은 세 가지이고, 처음 요청은 `/v1/{연산}`, 재생성은 `/v1/{연산}/retry`(같은 입력 + 재시도 횟수 `retry`)로 보낸다.\n\n"
         "- **/v1/transform** (선택 모드): BE가 부르는 경로. Swagger에서는 태그 네 개를 드롭다운에서 골라 바로 시험한다 "
         "(고를 수 없는 조합이면 422와 함께 고를 수 있는 기장·컬을 알려 준다). "
@@ -291,7 +291,10 @@ def _transform(image: UploadFile, tags: dict, retry: int | None = None) -> Respo
     response_class=Response,
     summary="선택 모드: 머리카락 오려내기 → 태그대로 새 머리 그리기 (받은 태그는 응답 헤더로 그대로)",
     description=("BE가 부르는 처음 요청. 씨앗은 그리는 모델의 기본 씨앗: HairFastGAN 3407, klein PAINT_SEED 기본 0 "
-                 "(응답 헤더 X-Seed). 재생성은 /v1/transform/retry (씨앗 42 + retry)."),
+                 "(응답 헤더 X-Seed). 재생성은 /v1/transform/retry (씨앗 42 + retry).\n\n"
+                 "- v2(klein): 학습과 같은 규칙으로 지운 사진(최장 길이 틀 ∪ 머리 15px − 눈썹~턱 얼굴, 회색 128)에 새 머리를 그리고, "
+                 "그린 512×512를 그대로 돌려준다 (얼굴·옷·배경도 다시 그려짐). 얼굴을 못 찾으면 422.\n"
+                 "- v1(HairFastGAN): 스타일 카드를 모양 참고로, hexCode로 칠한 카드를 색 참고로 옮겨 그린다."),
     responses=TRANSFORM_DOC,
 )
 def transform(
@@ -361,8 +364,9 @@ def _dye(image: UploadFile, color: str, retry: int | None = None) -> Response:
     description=(
         "사진과 컬러(DB modelTag)를 받아, 손님의 머리 모양은 그대로 두고 색만 바꾼다. 재생성은 /v1/dye/retry.\n\n"
         "- v1(HairFastGAN): 손님 사진을 모양 참고로, 손님 머리를 그 컬러의 hexCode로 칠한 사진을 색 참고로 넘긴다.\n"
-        "- v2(klein): LoRA로 염색을 가르친 뒤 붙인다. 그때까지는 참고 사진 모드용 HairFastGAN으로 칠한다 (X-Models로 확인).\n"
-        "- style·length·curl을 같이 보내도 쓰지 않는다. 씨앗은 HairFastGAN 기본값 3407 (응답 헤더 X-Seed)."
+        "- v2(klein): 원본 사진 그대로 + 염색 문장(Change this person's hair color to {색}...)으로 그리고, "
+        "그린 512×512를 그대로 돌려준다.\n"
+        "- style·length·curl을 같이 보내도 쓰지 않는다. 씨앗은 그리는 모델의 기본값 (HairFastGAN 3407, klein 0, 응답 헤더 X-Seed)."
     ),
     responses=DYE_DOC,
 )

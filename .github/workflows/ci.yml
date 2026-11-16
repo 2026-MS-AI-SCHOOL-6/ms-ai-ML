@@ -85,9 +85,9 @@ jobs:
           fi
           echo "그리기 모델: $engine"
           echo "ENGINE=$engine" >> "$GITHUB_ENV"
-          # 참고 사진·염색 모드(/v1/reference·/v1/dye)는 HairFastGAN으로 그린다: v1은 그리기 모델 그대로, v2(klein)는 HAIRFAST_DIR가 있을 때
-          # (v2 염색은 klein LoRA로 가르친 뒤 klein으로 바꾼다)
-          if [ "$engine" != stub ] && [ -n "$(val HAIRFAST_DIR)" ]; then echo "참고 사진·염색 모드: HairFastGAN"; else echo "참고 사진·염색 모드: 꺼짐"; fi
+          # 참고 사진 모드(/v1/reference)는 HairFastGAN으로 그린다: v1은 그리기 모델 그대로, v2(klein)는 HAIRFAST_DIR가 있을 때
+          # (선택·염색 모드는 v1 HairFastGAN, v2 klein)
+          if [ "$engine" != stub ] && [ -n "$(val HAIRFAST_DIR)" ]; then echo "참고 사진 모드: HairFastGAN"; else echo "참고 사진 모드: 꺼짐"; fi
 
       - name: 이미지 빌드 (GPU VM이면 모델 패키지까지, 첫 빌드 10분 안팎)
         run: |
@@ -113,7 +113,7 @@ jobs:
               exit 1
             fi
           }
-          # 2) klein (server_v2.env): 가중치는 Hugging Face 라이선스 동의·토큰이 필요해서 VM에 미리 받아 둔다 (serving/README 3-2)
+          # 2) klein (server_v2.env): 4B 증류판(약 15GB)과 팀 LoRA는 VM에 미리 받아 둔다 (serving/README 3-2·8장)
           #    없으면 HairFastGAN(약 7GB)을 받기 전에 바로 멈춘다. 임베딩 캐시 폴더는 여기서 만든다
           #    (처음 시작 때 Qwen으로 만든 선택지 임베딩을 저장 → 다음 시작부터 Qwen 건너뜀)
           if [ "$ENGINE" = klein ]; then
@@ -165,12 +165,13 @@ jobs:
           exit 1
 
       # 모델은 서버가 뜬 뒤 백그라운드에서 올린다 (그리기 모델 → 경계 모델). 다 올라올 때까지 기다린다
-      # HairFastGAN은 1분 안팎이라 최대 3분. klein은 첫 시작에 선택지 1,672개를 Qwen으로 인코딩해서 최대 60분
+      # HairFastGAN은 1분 안팎이라 최대 3분. klein 4B는 첫 시작(또는 글자가 바뀐 뒤)에 선택 1,672 + 염색 19개를 Qwen으로 인코딩해서
+      # 약 12분(Qwen 약 8분 + klein·LoRA 약 2.5분 + HairFastGAN 1분, 추정), 캐시가 생긴 뒤로는 약 5분이라 최대 20분
       # (EMBED_CACHE_DIR에 캐시가 생긴 뒤로는 몇 분이면 끝나고, 준비되면 바로 다음으로 넘어간다)
-      - name: 모델 준비 확인 (HairFastGAN 최대 3분, klein 최대 60분)
+      - name: 모델 준비 확인 (HairFastGAN 최대 3분, klein 최대 20분)
         run: |
           minutes=3
-          if [ "$ENGINE" = klein ]; then minutes=60; fi
+          if [ "$ENGINE" = klein ]; then minutes=20; fi
           for i in $(seq 1 $((minutes * 12))); do
             state=$(curl -fs http://localhost:8000/health | grep -o '"state":"[a-z]*"' | cut -d'"' -f4)
             case "$state" in
