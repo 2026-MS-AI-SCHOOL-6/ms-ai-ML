@@ -54,6 +54,39 @@ def remove_hair(image: Image.Image, hair: np.ndarray, dilate_px: int, fill: tupl
     return Image.fromarray(arr), region
 
 
+def convex_fill(mask: np.ndarray) -> np.ndarray:
+    """마스크를 볼록 껍질로 채운다 (머리·얼굴 사이의 귀, 경계 모델이 놓친 정수리처럼 안쪽으로 파인 곳까지).
+    줄마다 맨 왼쪽·오른쪽 점만으로 껍질을 구한다 (안쪽 점은 그 둘 사이에 있어 껍질이 같다)"""
+    ys = np.flatnonzero(mask.any(1))
+    if ys.size == 0:
+        return mask.copy()
+    rows = mask[ys]
+    left = rows.argmax(1)
+    right = mask.shape[1] - 1 - rows[:, ::-1].argmax(1)
+    pts = sorted(set(zip(left.tolist(), ys.tolist(), strict=True)) | set(zip(right.tolist(), ys.tolist(), strict=True)))
+
+    def half(points):  # 단조 사슬 (Andrew): 아래·위 껍질을 하나씩
+        out = []
+        for p in points:
+            while len(out) >= 2 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                     - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0:
+                out.pop()
+            out.append(p)
+        return out[:-1]
+
+    hull = half(pts) + half(pts[::-1]) if len(pts) > 2 else pts
+    if len(hull) < 3:  # 점·선뿐이면 채울 것이 없다
+        return mask.copy()
+    canvas = Image.new("L", (mask.shape[1], mask.shape[0]), 0)
+    ImageDraw.Draw(canvas).polygon(hull, fill=255, outline=255)
+    return mask | (np.asarray(canvas) > 0)
+
+
+def cutout(image: Image.Image, keep: np.ndarray, feather_px: float, fill=(255, 255, 255)) -> Image.Image:
+    """keep만 남기고 나머지를 fill 색으로 칠한다 (참고 사진에서 머리·얼굴만 오려낼 때). 경계는 feather_px만큼 흐리게"""
+    return blend(Image.new("RGB", image.size, fill), image, soften(keep, feather_px))
+
+
 def paste_back(original: Image.Image, generated: Image.Image, changed: np.ndarray, feather_px: int) -> Image.Image:
     """바뀐 곳(changed)만 생성 결과를 쓰고 나머지는 원본 픽셀을 쓴다. 경계는 feather_px만큼 흐리게 섞는다"""
     alpha = Image.fromarray(changed.astype(np.uint8) * 255).filter(ImageFilter.GaussianBlur(feather_px))

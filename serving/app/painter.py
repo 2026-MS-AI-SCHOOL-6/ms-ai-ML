@@ -41,6 +41,13 @@ class PaintJob:
     embeds: Any = None            # klein: RAM에 얼려 둔 글자 임베딩
     negative: Any = None
     work_key: bytes | None = None          # 사진 픽셀의 해시. 같은 사진이면 얼굴 맞추기 결과를 다시 쓴다 (HairFastGAN)
+    seed: int = 0                          # 씨앗 (엔진이 정함: 처음 요청은 모델의 기본 씨앗, 재생성은 42 + 재시도 횟수)
+                                           # klein: 그리기 잡음, HairFastGAN: StyleGAN 잡음
+    # 참고 사진 모드 (/v1/reference, HairFastGAN): 태그 대신 올린 참고 사진의 머리 모양·색을 옮긴다. tags의 color가 있으면 그 색으로
+    reference: Image.Image | None = None      # 올린 참고 사진 (작업 크기). 얼굴 점은 이 사진에서 찾는다
+    reference_cut: Image.Image | None = None  # 참고 사진에서 SegFormer로 머리·얼굴만 남긴 것. 없으면 참고 사진 그대로 쓴다
+    reference_key: bytes | None = None        # 참고 사진 픽셀의 해시. 같은 참고 사진이면 맞추기 결과를 다시 쓴다
+    reference_hair: np.ndarray | None = None  # 참고 사진의 머리카락 (작업 크기, bool). 컬러를 고르면 여기를 칠한다
 
 
 @dataclass
@@ -52,6 +59,7 @@ class PaintOutput:
     pasted: bool = False                   # 이미 바뀐 곳만 원본에 붙였는지 (HairFastGAN은 스스로 붙인다)
     variants: dict[str, Image.Image] = field(default_factory=dict)  # 합성 방식별 결과 (HairFastGAN)
     paste: str = ""                        # image가 어느 합성 방식인지
+    inputs: dict[str, Image.Image] = field(default_factory=dict)  # 모델에 넣은 그림 하나하나 (HairFastGAN: face·shape)
 
 
 def transformer_source(model_dir: Path, transformer: Path | None) -> Path:
@@ -134,7 +142,8 @@ class KleinPainter:
         pipe.set_progress_bar_config(disable=True)
 
         self.pipe = pipe
-        self.steps, self.guidance, self.seed = s.paint_steps, s.paint_guidance, s.paint_seed
+        self.steps, self.guidance = s.paint_steps, s.paint_guidance
+        self.default_seed = s.paint_seed  # 처음 요청의 씨앗 (PAINT_SEED, 기본 0. -1이면 엔진이 매번 무작위로 뽑음)
         # 증류판(klein-9B)은 CFG를 쓰지 않는다. base판에서 guidance > 1이면 빈 글자 임베딩을 같이 넣는다
         self.use_cfg = s.paint_guidance > 1 and not pipe.config.is_distilled
         self.lora = s.paint_lora.name if s.paint_lora else None
@@ -144,14 +153,16 @@ class KleinPainter:
                 "compute": str(self.compute_dtype).removeprefix("torch."), "device": self.device,
                 "steps": self.steps, "guidance": self.guidance, "cfg": self.use_cfg, "lora": self.lora}
 
+    # 염색 모드(run_dye)는 아직 없다: LoRA로 염색 태그를 가르친 뒤 붙인다. 그때까지 엔진이 HairFastGAN(참고 사진 모드용)으로 칠한다
+
     def run(self, job: PaintJob, segmenter=None) -> PaintOutput:
-        out = self.paint(job.hairless, job.prompt, job.embeds, job.negative)
+        out = self.paint(job.hairless, job.prompt, job.embeds, job.negative, job.seed)
         return PaintOutput(out, model_input=job.hairless, raw=out)
 
-    def paint(self, image: Image.Image, prompt: str, embeds, negative) -> Image.Image:
+    def paint(self, image: Image.Image, prompt: str, embeds, negative, seed: int) -> Image.Image:
         torch = self.torch
         with torch.inference_mode():
-            generator = None if self.seed < 0 else torch.Generator(self.device).manual_seed(self.seed)
+            generator = torch.Generator(self.device).manual_seed(seed)
             latents = self.pipe(
                 image=[image],
                 prompt_embeds=embeds.to(self.device, self.compute_dtype),
@@ -174,13 +185,25 @@ class StubPainter:
     """그리기 모델이 없을 때: 머리를 지운 사진 아래에 넣으려던 글자를 써서 돌려준다 (연동 확인용)"""
 
     name = "stub"
+    default_seed = 0  # 스텁은 씨앗을 쓰지 않는다 (처음 요청의 X-Seed에 보일 값)
 
     def describe(self) -> dict:
         return {"model": self.name}
 
-    def paint(self, image: Image.Image, prompt: str, embeds=None, negative=None) -> Image.Image:
+    def paint(self, image: Image.Image, prompt: str, embeds=None, negative=None, seed=None) -> Image.Image:
         return caption(image, f"STUB: {prompt}")
 
     def run(self, job: PaintJob, segmenter=None) -> PaintOutput:
         out = self.paint(job.hairless, job.prompt)
         return PaintOutput(out, model_input=job.hairless, raw=out, notes=["그리기 모델 없음 (스텁)"])
+
+    def run_dye(self, job: PaintJob, segmenter=None) -> PaintOutput:
+        """염색 모드 스텁: 사진에 고른 컬러만 써서 돌려준다 (CI·모델 없는 PC에서 경로 확인용)"""
+        out = caption(job.work, f"STUB: dye {job.tags.get('color', '')}")
+        return PaintOutput(out, model_input=job.work, raw=out, notes=["그리기 모델 없음 (스텁)"])
+
+    def run_reference(self, job: PaintJob, segmenter=None) -> PaintOutput:
+        """참고 사진 모드 스텁: 얼굴 사진에 글자만 써서 돌려준다 (CI·모델 없는 PC에서 경로 확인용)"""
+        out = caption(job.work, f"STUB: reference ({job.tags.get('color') or 'reference color'})")
+        ref = job.reference_cut if job.reference_cut is not None else job.reference
+        return PaintOutput(out, model_input=ref, raw=out, notes=["그리기 모델 없음 (스텁)"])

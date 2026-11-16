@@ -4,6 +4,13 @@ HairFastGAN은 글자 대신 참고 사진 두 장(모양·색)을 받아 머리
   모양: HAIRFAST_DIR/refs/shape/ 에서 스타일 id로 찾는다 (<id>__<기장id>__<컬id> → <id>__<기장id> → <id>, webp·png·jpg)
         기본으로 넣는 것은 앱 화면의 마네킹 카드라서, 기장·컬별 사진을 넣기 전에는 기장·컬 태그가 반영되지 않는다
   색:   모양 참고 사진의 머리를 DB hexCode 색으로 다시 칠한 것 (LAB 색 공간에서 밝기 결은 남기고 색만 옮김)
+참고 사진 모드 (/v1/reference, run_reference): 태그 대신 손님이 올린 참고 사진 한 장을 모양·색 참고로 같이 쓴다.
+  엔진이 SegFormer로 참고 사진의 머리·얼굴·턱 아래만 남기고(머리 위·옆 배경은 흰색) 넘긴다. 얼굴을 남기는 이유: HairFastGAN이
+  참고 사진의 얼굴 방향을 손님 얼굴에 맞춰 돌린 뒤, 머리 모양을 얼굴 기준으로 읽는다 (models/Alignment.py)
+  컬러를 고르면 색 참고만 참고 사진의 머리를 그 hexCode로 칠한 것으로 바꾼다 (API의 straight면 참고 사진 색 그대로)
+염색 모드 (/v1/dye, run_dye): 손님 사진을 모양 참고로, 손님 머리를 hexCode로 칠한 사진을 색 참고로 → 머리 모양은 그대로, 색만
+씨앗: 원본은 부를 때마다 씨앗을 3407로 고정한다(utils/seed.py). 처음 요청은 그대로 3407, 재생성은 엔진이 정한 42 + 재시도 횟수.
+  무작위가 들어가는 곳은 StyleGAN·SEAN의 잡음뿐이라 씨앗을 바꿔도 머리결 정도만 달라진다 (머리 모양·색은 그대로)
 흐름: 얼굴 맞추기(dlib 68점, FFHQ 1024) → HairFastGAN → 원래 자리로 되돌리기 → 원본과 섞기 (HAIRFAST_PASTE)
   face(기본) 생성한 정사각형을 통째로 쓰고, 원본·생성본 모두 얼굴인 곳만 원본 픽셀을 쓴다.
              머리 경계는 SegFormer가 아니라 HairFastGAN이 정하므로 경계를 놓쳐도 머리가 잘리거나 남지 않는다
@@ -29,6 +36,7 @@ from .prompts import Catalog
 log = logging.getLogger("ml")
 
 SIZE = 1024                      # HairFastGAN(StyleGAN2 FFHQ)의 크기
+DEFAULT_SEED = 3407              # 원본 HairFastGAN의 기본 씨앗 (utils/seed.py의 seed_setter). 처음 요청은 이것 그대로
 EXTS = (".webp", ".png", ".jpg", ".jpeg")
 CARD_BOX = (0.145, -0.088, 0.71)  # 마네킹 카드에서 머리가 FFHQ 얼굴 크기쯤 되게 자르는 곳 (왼쪽, 위, 한 변, 카드 비율)
 PASTES = {                        # 합성 방식 (HAIRFAST_PASTE). 맨 위 설명 참고
@@ -294,6 +302,7 @@ def _checkpoints_on(device: str):
 
 class HairFastPainter:
     name = "hairfast"
+    default_seed = DEFAULT_SEED
 
     def __init__(self, root: Path, catalog: Catalog, paste: str = "face"):
         import torch
@@ -309,6 +318,7 @@ class HairFastPainter:
         self.refs = root / "refs" / "shape"
         self.cache: dict = {}
         self._aligned: tuple | None = None  # (사진 키, 맞춘 얼굴, 사각형): 같은 사진이 다시 오면 다시 쓴다
+        self._ref_aligned: tuple | None = None  # (참고 사진 키, 맞춘 참고 사진, 사각형): 같은 참고 사진이면 다시 쓴다
         # 원본 코드는 'pretrained_models/...' 상대 경로와 저장소 맨 위 패키지(models·utils)를 쓴다.
         # 서버의 다른 경로는 모두 절대 경로라서, 작업 폴더를 이 폴더로 옮겨도 된다.
         os.environ["TORCH_HOME"] = str(root / "pretrained_models" / "torch")  # BiSeNet이 받는 ResNet-18 (미리 받아 둠)
@@ -367,20 +377,71 @@ class HairFastPainter:
             return card_hair(img)
         return segmenter.predict(img).hair if segmenter is not None else np.zeros(img.size[::-1], bool)
 
+    def _reference(self, job: PaintJob) -> tuple[Image.Image, np.ndarray]:
+        """참고 사진 모드: 올린 참고 사진을 FFHQ 1024로 맞춘다 → (맞춘 참고 사진, 참고 사진의 사각형). 얼굴 점은 오려내기 전
+        사진에서 찾고, 같은 사각형으로 오려낸 사진(머리·얼굴만)을 편다. 같은 참고 사진이 다시 오면 맞춘 것을 다시 쓴다"""
+        key = job.reference_key
+        if key is not None and self._ref_aligned is not None and self._ref_aligned[0] == key:
+            return self._ref_aligned[1], self._ref_aligned[2]
+        lm = self.aligner.landmarks(job.reference)
+        if lm is None:
+            raise NoFace("참고 사진에서 얼굴을 찾지 못했습니다. 얼굴과 머리 모양이 함께 보이는 정면 사진을 올려 주세요.")
+        quad = ffhq_quad(lm)
+        aligned = warp_quad(self._ref_source(job), quad)
+        self._ref_aligned = (key, aligned, quad) if key is not None else None
+        return aligned, quad
+
+    @staticmethod
+    def _ref_source(job: PaintJob) -> Image.Image:
+        """모델에 넘길 참고 사진 (작업 크기): 오려냈으면 오려낸 것, 아니면 참고 사진 그대로"""
+        return job.reference_cut if job.reference_cut is not None else job.reference
+
+    def _color(self, job: PaintJob) -> dict:
+        color = self.catalog.find("color", job.tags.get("color", ""))
+        if color is None:
+            raise MissingRef(f"카탈로그에 없는 컬러입니다: {job.tags.get('color')}")
+        return color
+
     # -------------------------------------------------- 그리기
 
-    def run(self, job: PaintJob, segmenter=None) -> PaintOutput:
+    def _face(self, job: PaintJob) -> tuple[Image.Image, np.ndarray]:
+        """손님 얼굴을 FFHQ 1024로 맞춘다 → (맞춘 얼굴, 원래 사진의 사각형). 같은 사진이면 다시 쓴다"""
+        if job.work_key is not None and self._aligned is not None and self._aligned[0] == job.work_key:
+            return self._aligned[1], self._aligned[2]
+        face, quad = self.aligner.align(job.work)
+        self._aligned = (job.work_key, face, quad) if job.work_key is not None else None
+        return face, quad
+
+    def _draw(self, job: PaintJob, face: Image.Image, quad: np.ndarray, shape: Image.Image, colored: Image.Image,
+              notes: list[str], segmenter) -> PaintOutput:
+        """HairFastGAN(얼굴, 모양 참고, 색 참고) → 원래 자리로 되돌려 원본과 섞는다.
+        같은 그림은 같은 텐서로 넘긴다 (HairFastGAN이 그 그림의 계산을 한 번만 한다. 염색 모드는 얼굴 = 모양 참고).
+        씨앗은 엔진이 정한 값 (처음 요청은 원본 기본값 3407 그대로, 재생성은 42 + 재시도 횟수)"""
         import torchvision.transforms.functional as TF
 
+        face_t = TF.to_tensor(face)
+        shape_t = face_t if shape is face else TF.to_tensor(shape)
+        color_t = shape_t if colored is shape else TF.to_tensor(colored)
+        with self.torch.inference_mode():
+            out = self.model(face_t, shape_t, color_t, seed=job.seed)
+        raw = TF.to_pil_image(out.detach().float().clamp(0, 1).cpu())
+
+        back, valid = unwarp(raw, quad, job.work.size)
+        variants = compose(job, back, valid, segmenter, quad)
+        paste = self.paste if self.paste in variants else "full"
+        if paste != self.paste:
+            notes.append(f"경계 모델이 없어 '{PASTES['full']}'로 합성 (설정: {PASTES[self.paste]})")
+        model_input = strip([(face, "aligned face"), (shape, "shape ref"), (colored, "color ref"), (raw, "HairFastGAN out")])
+        return PaintOutput(variants[paste], model_input=model_input, raw=raw, notes=notes, pasted=True,
+                           variants=variants, paste=paste, inputs={"face": face, "shape": shape})
+
+    def run(self, job: PaintJob, segmenter=None) -> PaintOutput:
+        """태그 모드 (/v1/transform): 태그 → 스타일 카드(모양)·hexCode로 칠한 카드(색)"""
         cat = self.catalog
         style, length, curl, color = (cat.find(t, job.tags[t]) for t in ("style", "length", "curl", "color"))
         if style is None or color is None:
             raise MissingRef(f"카탈로그에 없는 태그입니다: style={job.tags['style']}, color={job.tags['color']}")
-        if job.work_key is not None and self._aligned is not None and self._aligned[0] == job.work_key:
-            face, quad = self._aligned[1], self._aligned[2]
-        else:
-            face, quad = self.aligner.align(job.work)
-            self._aligned = (job.work_key, face, quad) if job.work_key is not None else None
+        face, quad = self._face(job)
 
         notes = []
         shape, shape_kind, path = self._shape(style["id"], length["id"] if length else "", curl["id"] if curl else "")
@@ -392,17 +453,31 @@ class HairFastPainter:
         if colored is None:
             colored = self.cache[key] = recolor(shape, color["hexCode"], self._hair(shape, shape_kind, segmenter))
         notes.append(f"색 참고: 모양 참고 사진을 {color['hexCode']}({color.get('name', '')})로 칠함")
+        return self._draw(job, face, quad, shape, colored, notes, segmenter)
 
-        with self.torch.inference_mode():
-            out = self.model(TF.to_tensor(face), TF.to_tensor(shape), TF.to_tensor(colored))
-        raw = TF.to_pil_image(out.detach().float().clamp(0, 1).cpu())
+    def run_dye(self, job: PaintJob, segmenter=None) -> PaintOutput:
+        """염색 모드 (/v1/dye): 손님 사진을 모양 참고로, 손님 머리(엔진이 SegFormer로 찾은 곳)를 hexCode로 칠한
+        사진을 색 참고로 넘긴다 → 머리 모양은 그대로 두고 색만 바꾼다"""
+        color = self._color(job)
+        face, quad = self._face(job)
+        colored = warp_quad(recolor(job.work, color["hexCode"], job.hair), quad)  # 얼굴 맞추기와 같은 사각형
+        notes = ["모양 참고: 손님 사진 그대로 (머리 모양 유지)",
+                 f"색 참고: 손님 머리를 {color['hexCode']}({color.get('name', '')})로 칠함"]
+        return self._draw(job, face, quad, face, colored, notes, segmenter)
 
-        # 원래 자리로 되돌려 원본과 섞는다
-        back, valid = unwarp(raw, quad, job.work.size)
-        variants = compose(job, back, valid, segmenter, quad)
-        paste = self.paste if self.paste in variants else "full"
-        if paste != self.paste:
-            notes.append(f"경계 모델이 없어 '{PASTES['full']}'로 합성 (설정: {PASTES[self.paste]})")
-        model_input = strip([(face, "aligned face"), (shape, "shape ref"), (colored, "color ref"), (raw, "HairFastGAN out")])
-        return PaintOutput(variants[paste], model_input=model_input, raw=raw, notes=notes, pasted=True,
-                           variants=variants, paste=paste)
+    def run_reference(self, job: PaintJob, segmenter=None) -> PaintOutput:
+        """참고 사진 모드 (/v1/reference): 올린 참고 사진 한 장을 모양·색 참고로 같이 쓴다.
+        컬러를 고르면 색 참고만 참고 사진의 머리(엔진이 SegFormer로 찾은 곳)를 그 hexCode로 칠한 것으로 바꾼다"""
+        if job.reference is None:
+            raise MissingRef("참고 사진이 없습니다")
+        face, quad = self._face(job)
+        ref, ref_quad = self._reference(job)
+        how = "SegFormer로 머리·얼굴·턱 아래만 남김" if job.reference_cut is not None else "오려내지 않음"
+        if not job.tags.get("color"):
+            return self._draw(job, face, quad, ref, ref, [f"모양·색 참고: 올린 참고 사진 ({how})"], segmenter)
+        color = self._color(job)
+        hair = job.reference_hair if job.reference_hair is not None else np.zeros(job.reference.size[::-1], bool)
+        colored = warp_quad(recolor(self._ref_source(job), color["hexCode"], hair), ref_quad)
+        notes = [f"모양 참고: 올린 참고 사진 ({how})",
+                 f"색 참고: 참고 사진의 머리를 {color['hexCode']}({color.get('name', '')})로 칠함"]
+        return self._draw(job, face, quad, ref, colored, notes, segmenter)

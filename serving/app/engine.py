@@ -4,36 +4,55 @@
   1) 조합 JSON 읽기 (data/prompts.json: BE DB 카탈로그)
   2) 그리기 모델 (PAINT_ENGINE)
      klein:    Qwen으로 모든 조합의 글자를 인코딩 → RAM에 얼려 두고 Qwen 내리기 → klein 올리기 (fp8 저장 + fp16 계산)
-     hairfast: HairFastGAN 올리기 (LoRA가 나오기 전까지 임시. 참고 사진 기반)
-     stub:     모델 없음
+               HAIRFAST_DIR가 있으면 참고 사진 모드용 HairFastGAN도 올린다 (server_v2.env)
+     hairfast: HairFastGAN 올리기 (LoRA가 나오기 전까지 임시. 세 모드를 이것 하나로, server_v1.env)
+     stub:     모델 없음 (세 모드 모두 스텁)
   3) 경계 모델 올리기 (SEG_DEVICE: auto면 GPU가 있을 때 GPU, 없으면 CPU)
 
-요청 (/v1/transform, 시험 묶음 /v1/test/styles·colors). 사진은 main.py가 FE 모양(512×512 JPEG)으로 맞춰서 넘긴다
-  사진 → 작업 크기로 → 머리카락 찾기(SegFormer) → 넓혀서 지우기 → 그리기 → 원본과 섞기 → 원래 크기로
-  섞기: klein은 PASTE_BACK=1일 때 바뀐 곳만 원본에 붙인다. HairFastGAN은 스스로 섞는다 (HAIRFAST_PASTE, app/hairfast.py)
-  GPU는 한 번에 한 요청만 쓴다 (lock). BE 워커도 기본 1건씩 보낸다.
-  같은 사진이 다시 오면(반복 시험, 전체 조합) 머리카락 찾기 결과를 다시 쓴다 (마지막 사진 하나만 기억).
+요청. 사진은 main.py가 FE 모양(512×512 JPEG)으로 맞춰서 넘긴다
+  선택(태그) 모드 (/v1/transform, /v1/transform/retry, 시험 묶음 /v1/test/styles·colors)
+    사진 → 작업 크기로 → 머리카락 찾기(SegFormer) → 넓혀서 지우기 → 그리기 → 원본과 섞기 → 원래 크기로
+    섞기: klein은 PASTE_BACK=1일 때 바뀐 곳만 원본에 붙인다. HairFastGAN은 스스로 섞는다 (HAIRFAST_PASTE, app/hairfast.py)
+  염색 모드 (/v1/dye, /v1/dye/retry): 사진 + 컬러 → 머리 모양은 그대로 두고 색만 바꾼다
+    HairFastGAN(v1). klein(v2)은 LoRA로 염색을 가르친 뒤 붙인다. 그때까지 v2도 참고 사진 모드용 HairFastGAN으로 칠한다
+  참고 사진 모드 (/v1/reference, /v1/reference/retry): 얼굴 사진 + 참고 헤어스타일 사진 + 컬러 (API의 straight면 참고 사진 색)
+    참고 사진 → SegFormer로 머리·얼굴·턱 아래만 남기기(머리 위·옆 배경은 흰색) → HairFastGAN이 그 머리를 얼굴 사진에 옮김 → 원본과 섞기
+  씨앗: 처음 요청(/v1/{연산})은 그리는 모델의 기본 씨앗 그대로 (HairFastGAN 3407, klein PAINT_SEED 기본 0, 스텁 0).
+    재생성(/v1/{연산}/retry)은 42 + 재시도 횟수(retry, 없으면 0)라서 처음 요청과 그림이 다르다. 쓴 씨앗은 응답 헤더 X-Seed.
+    klein은 씨앗마다 다른 그림, HairFastGAN은 머리결 정도만 다르다
+  GPU는 한 번에 한 요청만 쓴다 (lock, 모든 모드가 같이 씀). BE 워커도 기본 1건씩 보낸다.
+  같은 사진이 다시 오면(재생성, 반복 시험, 전체 조합) 머리카락 찾기 결과를 다시 쓴다 (사진·참고 사진 각각 마지막 하나만 기억).
 """
 
 import hashlib
 import importlib
 import logging
+import random
 import threading
 import time
 from dataclasses import dataclass
 
+import numpy as np
 from PIL import Image
 
 from .config import Settings
-from .hair_ops import dilate, paste_back, remove_hair, scaled_px, work_size
+from .hair_ops import convex_fill, cutout, dilate, paste_back, remove_hair, scaled_px, work_size
 from .painter import KleinPainter, PaintError, PaintJob, PaintOutput, StubPainter, load_ram_bytes
 from .prompts import Catalog, PromptBank, build_bank, load_catalog, load_prompts, render
 from .segmenter import HairSegmenter, Masks, NoSegmenter
 
 log = logging.getLogger("ml")
 
-__all__ = ["Engine", "NotReady", "UnknownCombo", "PaintError", "Stages"]
+__all__ = ["Engine", "NotReady", "UnknownCombo", "PaintError", "Stages", "RefStages", "ModeOff", "BadPhoto"]
 ENGINES = ("stub", "klein", "hairfast")
+MODES = {"transform": "선택 모드", "dye": "염색 모드", "reference": "참고 사진 모드"}
+RETRY_SEED = 42      # 재생성(/v1/{연산}/retry)의 씨앗 = 42 + 재시도 횟수. 처음 요청은 모델의 기본 씨앗 (Engine._seed)
+
+MIN_HAIR = 0.01       # 머리카락이 사진의 1%보다 적으면 옮기거나 칠할 머리가 없다고 본다 (참고 사진, 염색 모드의 사진)
+# 참고 사진 오려내기 (512 기준 px, 사진 크기에 맞춰 늘린다)
+REF_MIN_FACE = 0.005  # 얼굴 경계가 이보다 적으면 오려내지 않는다 (얼굴까지 지우면 HairFastGAN이 머리 모양을 못 읽음)
+REF_KEEP_PX = 10      # 머리를 이만큼 넓혀 남긴다 (경계 모델이 놓치는 머리 끝 가는 띠까지). 턱 아래도 이만큼 위부터 남긴다
+REF_FEATHER_PX = 3    # 남긴 곳과 흰 바탕 사이를 이만큼 흐리게
 
 
 class NotReady(RuntimeError):
@@ -42,6 +61,14 @@ class NotReady(RuntimeError):
 
 class UnknownCombo(LookupError):
     pass
+
+
+class ModeOff(RuntimeError):
+    """이 서버 설정에서 쓸 수 없는 모드 (참고 사진·염색 모드인데 HairFastGAN이 없음 등) → 503"""
+
+
+class BadPhoto(ValueError):
+    """사진·참고 사진에서 머리카락을 찾지 못함 → 422"""
 
 
 @dataclass
@@ -56,6 +83,26 @@ class Stages:
     prompt: str
     seg_ms: int
     paint_ms: int
+    seed: int = 0          # 쓴 씨앗 (처음 요청: 모델의 기본 씨앗, 재생성: 42 + 재시도 횟수)
+
+
+@dataclass
+class RefStages:
+    """참고 사진 요청 하나의 단계별 결과 (/v1/reference output=sheet가 한 장으로 그린다)"""
+
+    work: Image.Image           # 얼굴 사진 (작업 크기)
+    masks: Masks                # 얼굴 사진의 경계
+    reference: Image.Image      # 참고 사진 (작업 크기)
+    ref_masks: Masks            # 참고 사진의 경계
+    reference_cut: Image.Image  # 모델에 넘긴 참고 사진 (머리·얼굴만 남긴 것, 오려내지 않았으면 참고 사진 그대로)
+    out: PaintOutput            # 그리기 모델 결과
+    final: Image.Image          # 최종 결과 (작업 크기)
+    notes: list[str]            # 엔진이 남기는 알림 (오려내지 않은 이유 등)
+    seg_ms: int
+    paint_ms: int
+    cut_applied: bool = False   # 참고 사진을 실제로 오려냈는지 (응답 헤더 X-Cutout)
+    color: str = ""             # 고른 컬러 modelTag (비었으면 참고 사진 색 = API의 straight)
+    seed: int = 0               # 쓴 씨앗 (처음 요청: 모델의 기본 씨앗, 재생성: 42 + 재시도 횟수)
 
 
 def pick_engine(s: Settings) -> str:
@@ -79,6 +126,20 @@ def pick_engine(s: Settings) -> str:
     return engine
 
 
+def head_region(hair, face):
+    """머리 ∪ 얼굴 중 얼굴과 이어진 덩어리만 (8방향, 2px 틈은 이어진 것으로). 떨어진 잡음·옆 사람 머리를 뺀다.
+    참고 사진 오려내기에서만 부른다 (경계 모델이 있는 이미지라 OpenCV가 있다)"""
+    import cv2
+
+    union = hair | face
+    count, labels = cv2.connectedComponents(dilate(union, 2).astype(np.uint8), connectivity=8)
+    if count <= 2:  # 덩어리가 하나뿐 (0은 바탕)
+        return union
+    overlap = np.bincount(labels[face].ravel(), minlength=count)
+    overlap[0] = 0
+    return union & (labels == int(overlap.argmax()))
+
+
 class Engine:
     def __init__(self, settings: Settings):
         self.s = settings
@@ -89,11 +150,14 @@ class Engine:
         self.bank = PromptBank([])
         self.catalog = Catalog([], [], [], [], [])
         self.painter = StubPainter()
+        self.ref_painter = None  # 참고 사진 모드 (HairFastGAN). hairfast면 painter와 같은 것, klein이면 따로 올린 것
+        self.ref_error: str | None = None  # klein과 함께 올리던 참고 사진 모델이 실패한 이유 (태그 모드는 그대로 동작)
         self.segmenter = NoSegmenter()
         self.lock = threading.Lock()
         self.torch = None  # 적재 스레드가 다 불러온 뒤에만 넣는다 (불러오는 중인 모듈을 다른 스레드가 쓰면 오류)
         self.work_max = settings.paint_size
         self._prep: tuple | None = None  # (사진 키, 경계 결과, 머리 지운 사진, 지운 곳): 같은 사진이 다시 오면 다시 쓴다
+        self._ref_prep: tuple | None = None  # (참고 사진 키, 경계 결과, 오려낸 참고 사진, 알림): 같은 참고 사진이면 다시 쓴다
         self.batch: dict | None = None    # 전체 조합 시험 진행 상황 (/health에 보임)
         self.batch_lock = threading.Lock()  # 전체 조합 시험은 한 번에 하나만
 
@@ -135,6 +199,8 @@ class Engine:
                     s.embed_cache_dir, reserve))
                 self.painter = self._step(f"그리기 모델 적재 (fp8 저장 + {s.paint_compute_dtype} 계산)",
                                           lambda: KleinPainter(s))
+                if s.hairfast_dir:
+                    self._load_reference(s)
             else:
                 self.bank = PromptBank(prompts)
                 if engine == "hairfast":
@@ -142,6 +208,7 @@ class Engine:
 
                     self.painter = self._step("그리기 모델 적재 (HairFastGAN, 임시)",
                                               lambda: HairFastPainter(s.hairfast_dir, self.catalog, s.hairfast_paste))
+                    self.ref_painter = self.painter  # 참고 사진 모드도 같은 모델로
                     self.work_max = 1024  # 얼굴을 1024로 맞춰 그리므로 원본을 1024까지 살린다
 
             if s.seg_checkpoint:
@@ -150,12 +217,34 @@ class Engine:
 
             self.stage = "준비 완료"
             self.state = "ready"
-            log.info("[적재] 준비 완료: 경계=%s, 그리기=%s, 조합 %d개",
-                     self.segmenter.describe(), self.painter.describe(), len(self.bank))
+            log.info("[적재] 준비 완료: 경계=%s, 그리기=%s, 참고 사진 모드=%s, 염색 모드=%s, 조합 %d개, 씨앗 %s",
+                     self.segmenter.describe(), self.painter.describe(), self.mode_status("reference"),
+                     self.mode_status("dye"), len(self.bank), self.seed_info())
         except Exception as e:
             log.exception("모델 적재 실패 (%s)", self.stage)
             self.error = f"{type(e).__name__}: {e}"
             self.state = "error"
+
+    def _load_reference(self, s: Settings) -> None:
+        """v2(klein)의 참고 사진 모드용 HairFastGAN (염색 모드도 klein LoRA가 나오기 전까지 이것으로 칠한다).
+        실패해도 태그 모드(BE가 부르는 /v1/transform)는 그대로 쓰도록 오류만 남긴다 (/health의 reference=error,
+        reference_error). /v1/reference·/v1/dye는 그 이유와 함께 503.
+        klein(diffusers·transformers)을 먼저 불러온 뒤에 올린다: HairFastGAN 폴더를 sys.path 맨 앞에 넣는데,
+        거기 models·utils·datasets 폴더가 있어 이름이 겹친다"""
+        try:
+            if not s.hairfast_dir.exists():
+                raise FileNotFoundError(f"HAIRFAST_DIR 경로가 없습니다: {s.hairfast_dir}")
+            from .hairfast import HairFastPainter
+
+            self.ref_painter = self._step("참고 사진 모델 적재 (HairFastGAN)", lambda: HairFastPainter(
+                s.hairfast_dir, self.catalog, s.hairfast_paste))
+        except Exception as e:
+            log.exception("참고 사진 모델(HairFastGAN)을 불러오지 못했습니다. 태그 모드는 그대로 씁니다")
+            self.ref_painter = None
+            self.ref_error = f"{type(e).__name__}: {e}"
+            torch = self.torch
+            if torch is not None and torch.cuda.is_available():
+                torch.cuda.empty_cache()  # 올리다 만 가중치가 차지한 VRAM을 돌려준다
 
     # ------------------------------------------------------------ 상태
 
@@ -168,9 +257,15 @@ class Engine:
             "error": self.error,
             "segmenter": self.segmenter.describe(),
             "painter": self.painter.describe(),
+            # 참고 사진 모드(/v1/reference)·염색 모드(/v1/dye)를 그리는 모델: hairfast | stub | off | error
+            "reference": self.mode_status("reference"),
+            "dye": self.mode_status("dye"),
+            "seed": self.seed_info(),  # 처음 요청의 씨앗(모드별)과 재생성 씨앗
             "prompts": {"count": len(self.bank), "source": self.bank.source, "ram_mb": self.bank.nbytes // 2**20},
             "load_seconds": self.seconds,
         }
+        if self.ref_error:  # 참고 사진 모델만 못 올림 (태그 모드는 동작)
+            info["reference_error"] = self.ref_error
         if self.batch is not None:  # 시험 묶음이 도는 중 (/v1/test/styles·colors)
             info["batch"] = dict(self.batch)
         torch = self.torch  # 스텁 모드에서는 torch를 불러오지 않는다
@@ -186,8 +281,60 @@ class Engine:
             info["gpu"] = {"error": f"{type(e).__name__}: {e}"}
         return info
 
-    def models_header(self) -> str:
-        return f"seg={self.segmenter.name}@{self.segmenter.device}; paint={self.painter.name}"
+    def models_header(self, mode: str = "transform") -> str:
+        painter = self._painter_for(mode) or self.painter
+        return f"seg={self.segmenter.name}@{self.segmenter.device}; paint={painter.name}"
+
+    def _painter_for(self, mode: str):
+        """모드별로 그리는 모델 (없으면 None).
+        선택: 그리기 모델. 스텁 서버: 모두 스텁.
+        참고 사진: HairFastGAN (v1은 그리기 모델 자체, v2는 klein과 함께 올린 것).
+        염색: 그리기 모델에 run_dye가 있으면 그것(v1 HairFastGAN), 없으면 HairFastGAN (v2: klein LoRA로 염색을 가르치기 전까지)"""
+        if mode == "transform" or isinstance(self.painter, StubPainter):
+            return self.painter
+        if mode == "dye" and hasattr(self.painter, "run_dye"):
+            return self.painter
+        return self.ref_painter
+
+    def _require(self, mode: str):
+        """모드를 그릴 모델. 이 서버 설정에 없으면 ModeOff(503)"""
+        painter = self._painter_for(mode)
+        if painter is not None:
+            return painter
+        if self.ref_error:
+            raise ModeOff(f"{MODES[mode]}에 쓰는 HairFastGAN을 불러오지 못했습니다: {self.ref_error}")
+        raise ModeOff(f"{MODES[mode]}는 HairFastGAN이 있어야 켜집니다. 서버 설정에 HAIRFAST_DIR를 넣어 주세요")
+
+    def mode_status(self, mode: str) -> str:
+        """모드를 그리는 모델: hairfast | stub(모델 없이 띄운 서버) | off(klein만 있고 HAIRFAST_DIR가 없음).
+        적재 중·실패면 loading | error (klein과 함께 올리던 HairFastGAN만 실패해도 error, 이유는 /health의 reference_error)"""
+        if self.state != "ready":
+            return self.state
+        painter = self._painter_for(mode)
+        if painter is not None:
+            return painter.name
+        return "error" if self.ref_error else "off"
+
+    @staticmethod
+    def _seed(painter, retry: int | None) -> int:
+        """씨앗. 처음 요청(retry=None)은 그리는 모델의 기본 씨앗 그대로: HairFastGAN 3407(원본 기본값), klein PAINT_SEED
+        (기본 0, -1이면 매번 무작위), 스텁 0. 재생성(/v1/{연산}/retry)은 42 + 재시도 횟수(안 보내면 0)라서 처음 요청과 그림이
+        다르다. 같은 사진·입력·씨앗이면 같은 그림이라, 응답의 X-Seed로 다시 그려 볼 수 있다"""
+        if retry is None:
+            seed = painter.default_seed
+            return random.randrange(2**31) if seed < 0 else seed
+        if retry < 0:
+            raise ValueError(f"재시도 횟수는 0 이상이어야 합니다 (지금 값: {retry})")
+        return RETRY_SEED + retry
+
+    def seed_info(self) -> dict:
+        """/health에 보일 씨앗: 모드별 처음 요청의 씨앗(그 모드가 꺼졌으면 None, PAINT_SEED=-1이면 random)과 재생성 씨앗"""
+        first = {}
+        for mode in MODES:
+            painter = self._painter_for(mode) if self.state == "ready" else None
+            seed = None if painter is None else painter.default_seed
+            first[mode] = "random" if seed is not None and seed < 0 else seed
+        return {"first": first, "retry": f"{RETRY_SEED} + retry"}
 
     def shape_key(self, style: dict, length: dict, curl: dict):
         """결과가 같은 스타일·기장·컬을 묶는 열쇠. HairFastGAN은 쓰는 모양 참고 사진 파일 (기장·컬별 사진이 없으면
@@ -198,11 +345,14 @@ class Engine:
 
     # ------------------------------------------------------------ 요청
 
-    def _check(self, tags: dict) -> int | None:
+    def _ready(self) -> None:
         if self.state == "error":
             raise NotReady(f"모델을 불러오지 못했습니다: {self.error}")
         if self.state != "ready":
             raise NotReady(f"모델을 불러오는 중입니다 ({self.stage}). 잠시 후 다시 시도해 주세요")
+
+    def _check(self, tags: dict) -> int | None:
+        self._ready()
         i = self.bank.find(tags)
         needs_list = not isinstance(self.painter, StubPainter)
         if i is None and (needs_list or len(self.bank)):  # 조합 목록이 있으면 목록에 있는 것만 받는다
@@ -222,55 +372,195 @@ class Engine:
                 text += f". {style['modelTag']}에서 고를 수 있는 기장 + 컬: {' / '.join(options)}"
         return text
 
-    def _run(self, image: Image.Image, tags: dict) -> Stages:
-        s = self.s
-        i = self._check(tags)
-        prompt = self.bank.prompts[i].text if i is not None else render(tags)
-        real_klein = isinstance(self.painter, KleinPainter)
-
+    def _work(self, image: Image.Image) -> tuple[Image.Image, bytes]:
+        """작업 크기로 줄인 사진과 그 픽셀의 해시 (같은 사진인지 보는 열쇠. 512×512면 1ms 안팎)"""
         src = image.convert("RGB")
         size = work_size(*src.size, self.work_max)
         work = src if size == src.size else src.resize(size, Image.LANCZOS)
-
-        # 같은 사진인지: 작업 크기 픽셀의 해시 (512×512면 1ms 안팎)
         key = hashlib.blake2b(work.tobytes(), digest_size=16, person=str(work.size).encode()[:16]).digest()
+        return work, key
+
+    def _segment(self, work: Image.Image, key: bytes) -> tuple:
+        """얼굴 사진의 경계와 머리를 지운 사진 → (경계, 머리 지운 사진, 지운 곳). 같은 사진이면 다시 쓴다. lock 안에서 부른다"""
+        if self._prep is None or self._prep[0] != key:
+            masks = self.segmenter.predict(work)
+            hairless, removed = remove_hair(work, masks.hair, self.s.hair_dilate_px, self.s.hair_fill)
+            self._prep = (key, masks, hairless, removed)
+        return self._prep[1], self._prep[2], self._prep[3]
+
+    def _cut_reference(self, ref: Image.Image, key: bytes, enabled: bool = True
+                       ) -> tuple[Masks, Image.Image | None, list[str]]:
+        """참고 사진에서 SegFormer로 머리·얼굴(과 턱 아래)만 남기고, 머리 위·옆의 배경을 흰색으로 칠한다.
+        남기는 곳 = (머리 ∪ 얼굴)의 볼록 껍질 ∪ 머리를 넓힌 것 ∪ 턱 아래 전부. 머리·얼굴은 얼굴과 이어진 덩어리만 쓴다
+          (떨어진 잡음·옆 사람 머리 몇 픽셀에 껍질이 쐐기처럼 끌려가지 않게).
+          볼록 껍질: 귀와, 경계 모델이 놓친 정수리 같은 오목한 곳까지 남긴다
+          넓히기는 머리에만: 얼굴·턱 둘레까지 넓히면 남은 배경 띠를 HairFastGAN이 머리로 읽어 턱에 머리 조각을 그린다
+          턱 아래(목·어깨·옷): 지우면 턱 옆에 같은 조각이 생긴다 (FFHQ ex2·ex3·ex5로 확인)
+        머리카락이 사진의 1% 미만이면 오려내기를 끈 요청도 거절한다 (BadPhoto).
+        → (경계, 오려낸 사진 또는 None(오려내지 않음), 알림). 같은 참고 사진이면 다시 쓴다. lock 안에서 부른다"""
+        if self._ref_prep is None or self._ref_prep[0] != (key, enabled):
+            masks = self.segmenter.predict(ref)
+            notes = []
+            cut = None
+            real = isinstance(self.segmenter, HairSegmenter)
+            hair, face = float(masks.hair.mean()), float(masks.face.mean())
+            if real and hair < MIN_HAIR:
+                raise BadPhoto(f"참고 사진에서 머리카락을 찾지 못했습니다 (사진의 {hair:.1%}). "
+                               "머리 모양이 잘 보이는 사진을 올려 주세요.")
+            if not enabled:
+                notes.append("오려내기 끔 (cutout=false): 참고 사진을 그대로 넘김")
+            elif not real:
+                notes.append("경계 모델이 없어 참고 사진을 오려내지 않음")
+            elif face < REF_MIN_FACE:  # 얼굴까지 지우면 HairFastGAN이 머리 모양을 읽지 못한다
+                notes.append(f"참고 사진에서 얼굴 경계를 찾지 못해(사진의 {face:.1%}) 오려내지 않음")
+            else:
+                margin = scaled_px(REF_KEEP_PX, ref)
+                head = head_region(masks.hair, masks.face)
+                keep = convex_fill(head) | dilate(masks.hair & head, margin)
+                chin = int(np.flatnonzero((masks.face & head).any(1)).max())
+                keep[max(chin - margin, 0):, :] = True
+                cut = cutout(ref, keep, scaled_px(REF_FEATHER_PX, ref))
+            self._ref_prep = ((key, enabled), masks, cut, notes)
+        return self._ref_prep[1], self._ref_prep[2], list(self._ref_prep[3])
+
+    def _vram_error(self, e: Exception) -> None:
+        """VRAM 부족이면 캐시를 비우고 알아보기 쉬운 오류로 바꾼다 (아니면 그대로 둔다)"""
+        torch = self.torch
+        if torch is not None and isinstance(e, torch.cuda.OutOfMemoryError):
+            torch.cuda.empty_cache()
+            raise PaintError("VRAM이 부족합니다. PAINT_SIZE를 줄이거나 SEG_DEVICE=cpu로 바꿔 보세요") from e
+
+    def _paste(self, work: Image.Image, out: PaintOutput, removed) -> Image.Image:
+        """PASTE_BACK=1이면 바뀐 곳(지운 머리 ∪ 새로 그린 머리)만 원본에 붙인다. 그 밖(얼굴·배경)은 원본 픽셀.
+        HairFastGAN처럼 스스로 섞은 결과(pasted)는 그대로. lock 안에서 부른다"""
+        if out.pasted or not self.s.paste_back or not isinstance(self.segmenter, HairSegmenter):
+            return out.image
+        changed = dilate(removed | self.segmenter.predict(out.image).hair, scaled_px(4, work))
+        return paste_back(work, out.image, changed, feather_px=scaled_px(3, work))
+
+    @staticmethod
+    def _fit(st, image: Image.Image) -> Image.Image:
+        """작업 크기 결과 → 받은 사진과 같은 크기"""
+        return st.final if st.final.size == image.size else st.final.resize(image.size, Image.LANCZOS)
+
+    def _run(self, image: Image.Image, tags: dict, retry: int | None = None) -> Stages:
+        i = self._check(tags)
+        prompt = self.bank.prompts[i].text if i is not None else render(tags)
+        real_klein = isinstance(self.painter, KleinPainter)
+        seed = self._seed(self.painter, retry)
+        work, key = self._work(image)
 
         with self.lock:
             try:
                 t0 = time.perf_counter()
-                if self._prep is not None and self._prep[0] == key:
-                    _, masks, hairless, removed = self._prep
-                else:
-                    masks = self.segmenter.predict(work)
-                    hairless, removed = remove_hair(work, masks.hair, s.hair_dilate_px, s.hair_fill)
-                    self._prep = (key, masks, hairless, removed)
+                masks, hairless, removed = self._segment(work, key)
                 t1 = time.perf_counter()
                 job = PaintJob(work=work, hairless=hairless, hair=masks.hair, face=masks.face, tags=tags, prompt=prompt,
                                embeds=self.bank.prompt_embeds(i) if real_klein else None,
                                negative=self.bank.negative_embeds() if real_klein else None,
-                               work_key=key)
+                               work_key=key, seed=seed)
                 out = self.painter.run(job, self.segmenter)
-                final = out.image
-                if not out.pasted and s.paste_back and isinstance(self.segmenter, HairSegmenter):
-                    # 바뀐 곳 = 지운 머리 ∪ 새로 그린 머리. 그 밖(얼굴·배경)은 원본 픽셀을 쓴다
-                    changed = dilate(removed | self.segmenter.predict(final).hair, scaled_px(4, work))
-                    final = paste_back(work, final, changed, feather_px=scaled_px(3, work))
+                final = self._paste(work, out, removed)
                 t2 = time.perf_counter()
             except Exception as e:
-                torch = self.torch
-                if torch is not None and isinstance(e, torch.cuda.OutOfMemoryError):
-                    torch.cuda.empty_cache()
-                    raise PaintError("VRAM이 부족합니다. PAINT_SIZE를 줄이거나 SEG_DEVICE=cpu로 바꿔 보세요") from e
+                self._vram_error(e)
                 raise
         return Stages(work, masks, hairless, out, final, prompt,
-                      seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t1) * 1000))
+                      seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t1) * 1000), seed=seed)
 
-    def transform(self, image: Image.Image, tags: dict) -> tuple[Image.Image, dict]:
-        """BE가 부르는 경로: 받은 사진과 같은 크기의 결과"""
-        st = self._run(image, tags)
-        out = st.final if st.final.size == image.size else st.final.resize(image.size, Image.LANCZOS)
-        return out, {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "prompt": st.prompt}
+    def transform(self, image: Image.Image, tags: dict, retry: int | None = None) -> tuple[Image.Image, dict]:
+        """BE가 부르는 경로 (/v1/transform: retry=None, 재생성 /v1/transform/retry: retry=횟수): 받은 사진과 같은 크기의 결과"""
+        st = self._run(image, tags, retry)
+        return self._fit(st, image), {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "prompt": st.prompt, "seed": st.seed}
 
-    def transform_stages(self, image: Image.Image, tags: dict) -> Stages:
+    def transform_stages(self, image: Image.Image, tags: dict, retry: int | None = None) -> Stages:
         """시험 묶음: 단계별 결과를 모두 돌려준다 (표 맨 위의 보낸 사진·경계 추출)"""
-        return self._run(image, tags)
+        return self._run(image, tags, retry)
+
+    def _check_color(self, color: str) -> None:
+        """컬러 modelTag가 카탈로그에 있는지 (없으면 UnknownCombo → 422). 카탈로그가 없는 스텁 서버는 검사하지 않는다"""
+        names = self.catalog.values("color")
+        if names and self.catalog.find("color", color) is None:
+            raise UnknownCombo(f"목록에 없는 컬러입니다 (PROMPTS_FILE에 없음): {color}. 고를 수 있는 값: {', '.join(names)}")
+
+    # ------------------------------------------------------------ 염색 모드
+
+    def _run_dye(self, image: Image.Image, color: str, retry: int | None = None) -> Stages:
+        self._ready()
+        painter = self._require("dye")
+        self._check_color(color)
+        real = isinstance(self.segmenter, HairSegmenter)
+        if not real and not isinstance(painter, StubPainter):
+            raise ModeOff("염색 모드는 경계 모델(SEG_CHECKPOINT)이 있어야 합니다 (칠할 머리를 찾는다)")
+        seed = self._seed(painter, retry)
+        work, key = self._work(image)
+
+        with self.lock:
+            try:
+                t0 = time.perf_counter()
+                masks, hairless, removed = self._segment(work, key)
+                hair = float(masks.hair.mean())
+                if real and hair < MIN_HAIR:
+                    raise BadPhoto(f"사진에서 머리카락을 찾지 못해 염색할 수 없습니다 (사진의 {hair:.1%}).")
+                t1 = time.perf_counter()
+                job = PaintJob(work=work, hairless=hairless, hair=masks.hair, face=masks.face, tags={"color": color},
+                               prompt="", work_key=key, seed=seed)
+                out = painter.run_dye(job, self.segmenter)
+                final = self._paste(work, out, removed)
+                t2 = time.perf_counter()
+            except Exception as e:
+                self._vram_error(e)
+                raise
+        return Stages(work, masks, hairless, out, final, "",
+                      seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t1) * 1000), seed=seed)
+
+    def dye(self, image: Image.Image, color: str, retry: int | None = None) -> tuple[Image.Image, dict]:
+        """염색 모드 (/v1/dye): 머리 모양은 그대로 두고 색만 바꾼 결과 (받은 사진과 같은 크기)"""
+        st = self._run_dye(image, color, retry)
+        return self._fit(st, image), {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "seed": st.seed}
+
+    # ------------------------------------------------------------ 참고 사진 모드
+
+    def _run_reference(self, image: Image.Image, reference: Image.Image, color: str = "", cut_out: bool = True,
+                       retry: int | None = None) -> RefStages:
+        self._ready()
+        painter = self._require("reference")
+        color = color.strip()
+        if color:
+            self._check_color(color)
+        seed = self._seed(painter, retry)
+        work, key = self._work(image)
+        ref, ref_key = self._work(reference)
+
+        with self.lock:
+            try:
+                t0 = time.perf_counter()
+                masks, hairless, _ = self._segment(work, key)
+                ref_masks, cut, notes = self._cut_reference(ref, ref_key, cut_out)
+                t1 = time.perf_counter()
+                # 같은 참고 사진이라도 오려냈는지에 따라 모델에 넘기는 그림이 달라서 열쇠를 나눈다
+                job = PaintJob(work=work, hairless=hairless, hair=masks.hair, face=masks.face,
+                               tags={"color": color} if color else {}, prompt="", work_key=key, seed=seed,
+                               reference=ref, reference_cut=cut, reference_hair=ref_masks.hair,
+                               reference_key=ref_key + (b"cut" if cut is not None else b"raw"))
+                out = painter.run_reference(job, self.segmenter)
+                t2 = time.perf_counter()
+            except Exception as e:
+                self._vram_error(e)
+                raise
+        return RefStages(work, masks, ref, ref_masks, cut if cut is not None else ref, out, out.image, notes,
+                         seg_ms=round((t1 - t0) * 1000), paint_ms=round((t2 - t1) * 1000), cut_applied=cut is not None,
+                         color=color, seed=seed)
+
+    def reference(self, image: Image.Image, reference: Image.Image, color: str = "", cut_out: bool = True,
+                  retry: int | None = None) -> tuple[Image.Image, dict]:
+        """참고 사진 모드 (/v1/reference): 얼굴 사진에 참고 사진의 머리를 옮긴 결과 (얼굴 사진과 같은 크기).
+        color가 비었으면(API의 straight) 참고 사진 색 그대로. cut_out=False면 참고 사진을 오려내지 않고 그대로 넘긴다 (비교 시험용)"""
+        st = self._run_reference(image, reference, color, cut_out, retry)
+        return self._fit(st, image), {"seg_ms": st.seg_ms, "paint_ms": st.paint_ms, "cutout": st.cut_applied,
+                                      "seed": st.seed}
+
+    def reference_stages(self, image: Image.Image, reference: Image.Image, color: str = "", cut_out: bool = True,
+                         retry: int | None = None) -> RefStages:
+        """참고 사진 모드의 단계별 결과 (/v1/reference output=sheet)"""
+        return self._run_reference(image, reference, color, cut_out, retry)
