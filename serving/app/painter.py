@@ -9,9 +9,14 @@
 - 선택 모드: 학습과 같은 규칙으로 지운 사진(회색 128, app/service)을 참고 사진(image=)으로 넣고 같은 크기로 새로 그린다.
   염색 모드: 원본 사진을 그대로 넣고 염색 문장으로 그린다. 두 모드 모두 그린 그림을 그대로 돌려준다 (PASTE_BACK=0).
 - 잡음은 CPU 난수(torch.Generator("cpu")): 학습 키트 평가와 같아서 기기가 달라도 같은 씨앗이면 같은 잡음이다.
+- PAINT_INPAINT=1 (A100 인계 v4): 회색 자리(선택 모드에서 지우는 곳)를 8px 넓힌 곳만 다시 그리고 나머지는 원본 사진대로 둔다.
+  인페인트(4단계마다 그 밖을 원본 잠재값으로 덮어씀) + 머리만 통계 디코딩(새 머리 자리만 그림 자신의 GroupNorm 통계,
+  나머지는 원본 사진의 통계). 모델이 보는 입력·지시문·LoRA·씨앗은 그대로다 (KleinPainter._inpaint, app/service/inpaint_paint.py).
+  0이면 위의 예전 길(사진 전체를 다시 그림)만 쓴다.
 """
 
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,6 +57,9 @@ class PaintJob:
     reference_cut: Image.Image | None = None  # 참고 사진에서 SegFormer로 머리·얼굴만 남긴 것. 없으면 참고 사진 그대로 쓴다
     reference_key: bytes | None = None        # 참고 사진 픽셀의 해시. 같은 참고 사진이면 맞추기 결과를 다시 쓴다
     reference_hair: np.ndarray | None = None  # 참고 사진의 머리카락 (작업 크기, bool). 컬러를 고르면 여기를 칠한다
+    # klein 인페인트 (PAINT_INPAINT=1): 회색 자리 = 선택 모드에서 지우는 곳 (app/service transform_input의 hole, bool).
+    # 선택·염색 모두 이것을 8px 넓힌 곳만 다시 그린다. None이면 사진 전체를 다시 그린다 (염색에서 얼굴을 못 찾았을 때 등)
+    hole: np.ndarray | None = None
 
 
 @dataclass
@@ -64,6 +72,8 @@ class PaintOutput:
     variants: dict[str, Image.Image] = field(default_factory=dict)  # 합성 방식별 결과 (HairFastGAN)
     paste: str = ""                        # image가 어느 합성 방식인지
     inputs: dict[str, Image.Image] = field(default_factory=dict)  # 모델에 넣은 그림 하나하나 (HairFastGAN: face·shape)
+    repaint: float | None = None           # klein 인페인트로 그렸으면 다시 그린 곳이 사진에서 차지한 비율 (0~1, 응답 헤더 X-Inpaint).
+                                           # 사진 전체를 다시 그렸으면 None
 
 
 def transformer_source(model_dir: Path, transformer: Path | None) -> Path:
@@ -166,20 +176,115 @@ class KleinPainter:
         self.use_cfg = s.paint_guidance > 1 and not pipe.config.is_distilled
         self.lora = s.paint_lora.name if s.paint_lora else None
 
+        # 회색 자리만 다시 그리기 (PAINT_INPAINT=1, A100 인계 v4 HANDOVER_ml_server_inpaint.md). 위 파이프라인과 transformer·VAE를
+        # 나눠 쓰는 인페인트 파이프라인이라 VRAM이 더 들지 않는다 (키트 inpaint_paint.build 그대로. diffusers의 from_pipe는
+        # transformer까지 fp32로 바꿔서 쓰지 않는다). 0이면 만들지 않고 예전 길(사진 전체를 다시 그림)만 쓴다
+        self.inpaint = s.paint_inpaint
+        self.inpaint_error: str | None = None  # 인페인트를 켜려다 실패한 이유 (/health의 painter.inpaint_error)
+        self.ip = self.inp = None
+        self._photo: dict | None = None  # 마지막 사진의 원본 잠재값 · GroupNorm 통계 · 회색 입력 잠재값 (CPU RAM, _photo_latents)
+        if self.inpaint:
+            try:
+                from .service import inpaint_paint
+
+                self.ip, self.inp = inpaint_paint, inpaint_paint.build(pipe)
+                log.info("PAINT_INPAINT=1: klein이 회색 자리(8px 넓힘)만 다시 그리고 나머지는 원본 사진대로 둡니다 "
+                         "(인페인트 + 머리만 통계 디코딩). 사진 전체를 다시 그리려면 PAINT_INPAINT=0")
+            except Exception as e:  # 인페인트만 못 켜도 서버는 예전 방식(사진 전체를 다시 그림)으로 계속 쓴다
+                log.exception("PAINT_INPAINT=1인데 인페인트를 켜지 못했습니다. 사진 전체를 다시 그리는 예전 방식으로 씁니다")
+                self.inpaint, self.inpaint_error, self.ip, self.inp = False, f"{type(e).__name__}: {e}", None, None
+
     def describe(self) -> dict:
-        return {"model": self.name, "storage": str(self.storage_dtype).removeprefix("torch."),
+        info = {"model": self.name, "storage": str(self.storage_dtype).removeprefix("torch."),
                 "compute": str(self.compute_dtype).removeprefix("torch."), "device": self.device,
-                "steps": self.steps, "guidance": self.guidance, "cfg": self.use_cfg, "lora": self.lora}
+                "steps": self.steps, "guidance": self.guidance, "cfg": self.use_cfg, "lora": self.lora,
+                "inpaint": self.inpaint}
+        if self.inpaint_error:
+            info["inpaint_error"] = self.inpaint_error
+        return info
 
     def run(self, job: PaintJob, segmenter=None) -> PaintOutput:
-        """선택 모드: 학습 규칙으로 지운 사진(job.hairless) + 조합 글자"""
+        """선택 모드: 학습 규칙으로 지운 사진(job.hairless) + 조합 글자.
+        PAINT_INPAINT=1이면 회색 자리만 다시 그리고 나머지는 원본 사진대로 둔다 (_inpaint)"""
+        if self._use_inpaint(job, segmenter):
+            return self._inpaint(job, job.hairless, segmenter)
         out = self.paint(job.hairless, job.prompt, job.embeds, job.negative, job.seed)
         return PaintOutput(out, model_input=job.hairless, raw=out)
 
     def run_dye(self, job: PaintJob, segmenter=None) -> PaintOutput:
-        """염색 모드: 원본 사진 그대로 + 염색 문장 (팀 LoRA가 학습의 12%인 염색 쌍으로 배운 방식)"""
+        """염색 모드: 원본 사진 그대로 + 염색 문장 (팀 LoRA가 학습의 12%인 염색 쌍으로 배운 방식).
+        PAINT_INPAINT=1이면 선택 모드와 같은 회색 자리만 다시 그린다 (얼굴을 못 찾아 job.hole이 없으면 사진 전체)"""
+        if self._use_inpaint(job, segmenter):
+            return self._inpaint(job, None, segmenter)
         out = self.paint(job.work, job.prompt, job.embeds, job.negative, job.seed)
         return PaintOutput(out, model_input=job.work, raw=out)
+
+    def _use_inpaint(self, job: PaintJob, segmenter) -> bool:
+        """인페인트로 그릴지: PAINT_INPAINT=1이고 회색 자리와 경계 모델(새 머리 찾기)이 있을 때.
+        키트의 디코딩(_decoder의 attention 층)이 정사각형 그림을 전제해서 정사각형이 아니면 사진 전체를 다시 그린다
+        (API 경로는 사진을 512×512로 맞춰서 오지 않는다)"""
+        if self.inp is None or job.hole is None or segmenter is None:
+            return False
+        if job.work.width != job.work.height:
+            log.warning("인페인트는 정사각형 사진만 그립니다 (%dx%d) → 사진 전체를 다시 그립니다", *job.work.size)
+            return False
+        return True
+
+    def _inpaint(self, job: PaintJob, cond: Image.Image | None, segmenter) -> PaintOutput:
+        """회색 자리만 다시 그리기 (A100 인계 v4, 키트 inpaint_paint.py의 흐름 그대로). 엔진 lock 안에서 부른다
+        (디코더 GroupNorm을 이 호출 동안만 바꿔 끼운다).
+          1. 원본 사진의 잠재값과, 그것을 디코딩할 때의 GroupNorm 평균·분산 30쌍 (사진마다 한 번, _photo_latents)
+          2. 그리기: 모델이 보는 입력은 예전과 같다 (선택 = 회색 입력 cond, 염색 = 원본). 4단계마다 회색 자리를 8px 넓힌 곳
+             밖을 원본 사진의 잠재값으로 덮어써서 모델은 그 안만 바꾼다. 덮어쓸 원본은 선택 모드도 원본 사진이다
+          3. 디코딩 두 번: 예전 방식(plain)으로 디코딩한 그림에서 SegFormer로 새 머리를 찾고, 새 머리 자리만 그 그림 자신의
+             통계 · 나머지는 원본 사진의 통계로 다시 디코딩해 돌려준다 (그림 전체 통계를 쓰면 금발 머리가 잠근 얼굴까지 밝힌다)"""
+        ip, pipe = self.ip, self.pipe
+        t0 = time.perf_counter()
+        lat_o, stats, cond_lat, made = self._photo_latents(job, cond)
+        t1 = time.perf_counter()
+        mask = ip.repaint_mask(job.hole)
+        lat = ip.paint(self.inp, cond_lat, lat_o, mask, job.embeds.to(self.device, self.compute_dtype), job.seed,
+                       steps=self.steps, guidance=self.guidance,
+                       negative_prompt_embeds=job.negative.to(self.device, self.compute_dtype) if self.use_cfg else None)
+        self._check_finite(lat)
+        t2 = time.perf_counter()
+        plain = ip.decode_plain(pipe, lat)
+        new_hair = segmenter.predict(Image.fromarray(plain)).hair
+        t3 = time.perf_counter()
+        dev = pipe.vae.device
+        out = ip.decode_hairstat(pipe, lat, [(m.to(dev), v.to(dev)) for m, v in stats], ip.hair_weight(new_hair))
+        t4 = time.perf_counter()
+        repaint = float(mask.mean())
+        log.info("klein 인페인트: 다시 그린 곳 %.0f%% · 사진 준비 %s · 그리기 %.0fms · 디코딩 + 새 머리 찾기 %.0fms · "
+                 "머리만 통계 디코딩 %.0fms", repaint * 100,
+                 f"{(t1 - t0) * 1000:.0f}ms (새로 만듦: {', '.join(made)})" if made else "다시 씀",
+                 (t2 - t1) * 1000, (t3 - t2) * 1000, (t4 - t3) * 1000)
+        return PaintOutput(Image.fromarray(out), model_input=job.work if cond is None else cond,
+                           raw=Image.fromarray(plain), repaint=repaint)
+
+    def _photo_latents(self, job: PaintJob, cond: Image.Image | None) -> tuple:
+        """사진마다 한 번만 만드는 것 → (원본 잠재값, GroupNorm 통계, 모델이 볼 입력의 잠재값, 새로 만든 것 이름들).
+          원본 잠재값(fp32)과 그것을 디코딩할 때의 GroupNorm 통계 30쌍, 선택 모드의 회색 입력 잠재값 (염색은 원본 그대로).
+        모두 CPU RAM에 둔다 (512×512면 약 1MB): GPU에 두면 사진마다 VRAM이 남고, GPU 자리가 klein을 내려도 남는다.
+        같은 사진이면(엔진의 경계 결과와 같은 열쇠 work_key) 다시 쓴다. 회색 입력도 같은 사진이면 같은 그림이다
+        (엔진이 같은 열쇠로 기억한 것). 마지막 사진 하나만 기억한다"""
+        key, ip = job.work_key, self.ip
+        photo, made = self._photo, []
+        if photo is None or key is None or photo["key"] != key:
+            lat = ip.encode(self.pipe, np.asarray(job.work.convert("RGB")))
+            stats = ip.record_stats(self.pipe, lat)
+            photo = {"key": key, "lat": lat.cpu(), "stats": [(m.cpu(), v.cpu()) for m, v in stats], "gray": None}
+            made.append("원본 잠재값·통계")
+        if cond is not None and photo["gray"] is None:
+            photo["gray"] = ip.encode(self.pipe, np.asarray(cond.convert("RGB"))).cpu()
+            made.append("회색 입력 잠재값")
+        self._photo = None if key is None else photo
+        return photo["lat"], photo["stats"], photo["lat"] if cond is None else photo["gray"], made
+
+    def _check_finite(self, latents) -> None:
+        if not self.torch.isfinite(latents).all():
+            raise PaintError(f"그리기 모델 {self.compute_dtype} 계산에서 숫자가 넘쳤습니다 (inf/NaN). "
+                             "PAINT_COMPUTE_DTYPE=float32 로 바꿔 보세요 (느려짐)")
 
     def paint(self, image: Image.Image, prompt: str, embeds, negative, seed: int) -> Image.Image:
         torch = self.torch
@@ -197,9 +302,7 @@ class KleinPainter:
                 generator=generator,
                 output_type="latent",  # VAE 디코딩은 아래에서 fp32로 한다
             ).images
-            if not torch.isfinite(latents).all():
-                raise PaintError(f"그리기 모델 {self.compute_dtype} 계산에서 숫자가 넘쳤습니다 (inf/NaN). "
-                                 "PAINT_COMPUTE_DTYPE=float32 로 바꿔 보세요 (느려짐)")
+            self._check_finite(latents)
             decoded = self.pipe.vae.decode(latents.to(torch.float32), return_dict=False)[0]
             return self.pipe.image_processor.postprocess(decoded, output_type="pil")[0]
 

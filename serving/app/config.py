@@ -90,6 +90,8 @@ class Settings:
     paint_size: int               # 작업 해상도의 긴 변 상한 (16의 배수로 맞춘다)
     paint_seed: int               # klein 처음 요청의 씨앗. 같은 사진·조합이면 같은 결과. -1이면 매번 무작위 (재생성은 42 + retry)
     paste_back: bool              # 바뀐 곳만 원본에 붙이기 (Ref/inference.md 4장). v2는 0: klein이 그린 그림 그대로
+    paint_inpaint: bool           # klein이 회색 자리(선택 모드에서 지우는 곳)를 8px 넓힌 곳만 다시 그리고 나머지는 원본대로 둔다
+                                  # (인페인트 + 머리만 통계 디코딩, A100 인계 v4). 0이면 사진 전체를 다시 그린다 (v2 처음 방식)
 
     # 3. 태그 → 글자 → Qwen 임베딩
     prompts_file: Path | None     # 가능한 조합을 모두 적은 서버 안 JSON
@@ -123,6 +125,7 @@ def load_settings() -> Settings:
         paint_size=_int("PAINT_SIZE", 512),
         paint_seed=_int("PAINT_SEED", 0),
         paste_back=_flag("PASTE_BACK", False),
+        paint_inpaint=_flag("PAINT_INPAINT", False),
         prompts_file=_path("PROMPTS_FILE", "data/prompts.json"),
         prompt_max_tokens=_int("PROMPT_MAX_TOKENS", 512),
         text_compute_dtype=_text("TEXT_COMPUTE_DTYPE", "float16"),
