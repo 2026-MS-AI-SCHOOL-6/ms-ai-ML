@@ -256,6 +256,18 @@ TIME_DOC = {"X-Elapsed-Ms": {"description": "처리 시간", "schema": {"type": 
 def memory_header(memory: dict) -> str:
     """X-Memory 값: 'gpu_mb=7812; gpu_peak_mb=10240; ...; swap_ms=0' (CUDA가 없으면 GPU 값은 빠진다)"""
     return "; ".join(f"{k}={v}" for k, v in memory.items())
+
+
+INPAINT_DOC = {"X-Inpaint": {"description": "klein 인페인트(PAINT_INPAINT=1)로 다시 그린 곳이 사진에서 차지한 비율 (예: 61%). "
+                                            "off = 사진 전체를 다시 그림 (PAINT_INPAINT=0, 스텁·HairFastGAN, 염색에서 얼굴을 못 찾음)",
+                             "schema": {"type": "string"}}}
+
+
+def inpaint_header(repaint: float | None) -> str:
+    """X-Inpaint 값: 인페인트로 다시 그린 곳의 비율 ('61%') 또는 'off' (사진 전체를 다시 그림)"""
+    return "off" if repaint is None else f"{repaint:.0%}"
+
+
 RETRY_DOC = (
     "처음 요청과 같은 입력에 BE가 센 재시도 횟수(`retry`)를 더 보낸다.\n\n"
     "- 씨앗 = 42 + retry → 응답 헤더 X-Seed. `retry`를 비우면 42.\n"
@@ -265,7 +277,7 @@ RETRY_DOC = (
 )
 TRANSFORM_DOC = {
     200: {"content": {"image/jpeg": {}}, "description": "새 머리를 그린 사진 (512×512 JPEG, FE가 보내는 모양과 같음)",
-          "headers": {**ECHO_DOC, **TIME_DOC, **SEED_DOC}},
+          "headers": {**ECHO_DOC, **TIME_DOC, **SEED_DOC, **INPAINT_DOC}},
     400: {"description": "이미지 파일을 읽을 수 없음"},
     422: {"description": "태그가 비었거나, 서버 조합 JSON에 없는 조합, 얼굴을 찾지 못함, retry가 0보다 작음(재생성) "
                          "(이때도 X-Style 등 헤더가 붙는다)"},
@@ -290,11 +302,12 @@ def _transform(image: UploadFile, tags: dict, retry: int | None = None) -> Respo
     started = time.perf_counter()
     out, info = _call(engine.transform, img, tags, retry, headers=echo, label=str(tags))
     elapsed = round((time.perf_counter() - started) * 1000)
-    memory = memory_header(info["memory"])
-    log.info("합성 끝 %dms (오려내기 %dms, 옮기기 %dms, 그리기 %dms, 씨앗 %d): style=%r length=%r curl=%r color=%r | %s",
-             elapsed, info["seg_ms"], info["swap_ms"], info["paint_ms"], info["seed"], *tags.values(), memory)
+    memory, inpaint = memory_header(info["memory"]), inpaint_header(info["repaint"])
+    log.info("합성 끝 %dms (오려내기 %dms, 옮기기 %dms, 그리기 %dms, 씨앗 %d, 인페인트 %s): style=%r length=%r curl=%r "
+             "color=%r | %s", elapsed, info["seg_ms"], info["swap_ms"], info["paint_ms"], info["seed"], inpaint,
+             *tags.values(), memory)
     return image_response(out, fmt, headers={**echo, "X-Elapsed-Ms": str(elapsed), "X-Models": engine.models_header(),
-                                             "X-Seed": str(info["seed"]), "X-Memory": memory})
+                                             "X-Seed": str(info["seed"]), "X-Memory": memory, "X-Inpaint": inpaint})
 
 
 @app.post(
@@ -304,7 +317,8 @@ def _transform(image: UploadFile, tags: dict, retry: int | None = None) -> Respo
     description=("BE가 부르는 처음 요청. 씨앗은 그리는 모델의 기본 씨앗: HairFastGAN 3407, klein PAINT_SEED 기본 0 "
                  "(응답 헤더 X-Seed). 재생성은 /v1/transform/retry (씨앗 42 + retry).\n\n"
                  "- v2(klein): 학습과 같은 규칙으로 지운 사진(최장 길이 틀 ∪ 머리 15px − 눈썹~턱 얼굴, 회색 128)에 새 머리를 그리고, "
-                 "그린 512×512를 그대로 돌려준다 (얼굴·옷·배경도 다시 그려짐). 얼굴을 못 찾으면 422.\n"
+                 "그린 512×512를 그대로 돌려준다. PAINT_INPAINT=1이면 회색 자리(8px 넓힘)만 다시 그리고 나머지는 원본대로 "
+                 "(응답 헤더 X-Inpaint), 0이면 얼굴·옷·배경도 다시 그려짐. 얼굴을 못 찾으면 422.\n"
                  "- v1(HairFastGAN): 스타일 카드를 모양 참고로, hexCode로 칠한 카드를 색 참고로 옮겨 그린다."),
     responses=TRANSFORM_DOC,
 )
@@ -339,7 +353,7 @@ def transform_retry(
 DYE_DOC = {
     200: {"content": {"image/jpeg": {}}, "description": "색만 바꾼 사진 (512×512 JPEG)",
           "headers": {"X-Color": {"description": "받은 color 값 그대로 (로그용)", "schema": {"type": "string"}},
-                      **TIME_DOC, **SEED_DOC}},
+                      **TIME_DOC, **SEED_DOC, **INPAINT_DOC}},
     400: {"description": "이미지 파일을 읽을 수 없음"},
     422: {"description": "컬러가 비었거나 목록에 없음, 얼굴·머리카락을 찾지 못함, retry가 0보다 작음(재생성)"},
     500: {"description": "합성 중 오류 (VRAM 부족 등)"},
@@ -362,11 +376,11 @@ def _dye(image: UploadFile, color: str, retry: int | None = None) -> Response:
     started = time.perf_counter()
     out, info = _call(engine.dye, img, color, retry, headers=echo, label=f"염색 {color}")
     elapsed = round((time.perf_counter() - started) * 1000)
-    memory = memory_header(info["memory"])
-    log.info("염색 끝 %dms (오려내기 %dms, 옮기기 %dms, 그리기 %dms, 씨앗 %d): color=%r | %s",
-             elapsed, info["seg_ms"], info["swap_ms"], info["paint_ms"], info["seed"], color, memory)
+    memory, inpaint = memory_header(info["memory"]), inpaint_header(info["repaint"])
+    log.info("염색 끝 %dms (오려내기 %dms, 옮기기 %dms, 그리기 %dms, 씨앗 %d, 인페인트 %s): color=%r | %s",
+             elapsed, info["seg_ms"], info["swap_ms"], info["paint_ms"], info["seed"], inpaint, color, memory)
     return image_response(out, fmt, headers={**echo, "X-Elapsed-Ms": str(elapsed), "X-Models": engine.models_header("dye"),
-                                             "X-Seed": str(info["seed"]), "X-Memory": memory})
+                                             "X-Seed": str(info["seed"]), "X-Memory": memory, "X-Inpaint": inpaint})
 
 
 @app.post(
@@ -377,7 +391,8 @@ def _dye(image: UploadFile, color: str, retry: int | None = None) -> Response:
         "사진과 컬러(DB modelTag)를 받아, 손님의 머리 모양은 그대로 두고 색만 바꾼다. 재생성은 /v1/dye/retry.\n\n"
         "- v1(HairFastGAN): 손님 사진을 모양 참고로, 손님 머리를 그 컬러의 hexCode로 칠한 사진을 색 참고로 넘긴다.\n"
         "- v2(klein): 원본 사진 그대로 + 염색 문장(Change this person's hair color to {색}...)으로 그리고, "
-        "그린 512×512를 그대로 돌려준다.\n"
+        "그린 512×512를 그대로 돌려준다. PAINT_INPAINT=1이면 선택 모드와 같은 회색 자리만 다시 그린다 "
+        "(얼굴을 못 찾으면 거절하지 않고 사진 전체, 응답 헤더 X-Inpaint).\n"
         "- style·length·curl을 같이 보내도 쓰지 않는다. 씨앗은 그리는 모델의 기본값 (HairFastGAN 3407, klein 0, 응답 헤더 X-Seed)."
     ),
     responses=DYE_DOC,

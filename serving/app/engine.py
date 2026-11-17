@@ -19,6 +19,9 @@
     섞기: klein은 PASTE_BACK=1일 때만 바뀐 곳을 원본에 붙인다 (v2는 0: 그린 그림 그대로). HairFastGAN은 스스로 섞는다
   염색 모드 (/v1/dye, /v1/dye/retry): 사진 + 컬러 → 머리 모양은 그대로 두고 색만 바꾼다
     v1 HairFastGAN (손님 사진을 모양 참고, 칠한 손님 사진을 색 참고). v2 klein (원본 사진 그대로 + 염색 문장, 그린 그림 그대로)
+  klein 인페인트 (PAINT_INPAINT=1): 선택·염색 모두 회색 자리(선택 모드에서 지우는 곳)를 8px 넓힌 곳만 다시 그리고 나머지는
+    원본 사진대로 둔다 (KleinPainter._inpaint). 염색은 회색 자리를 만들려고 얼굴 경계도 쓰고, 얼굴을 못 찾으면 거절하지 않고
+    사진 전체를 다시 그린다 (예전 방식). 응답 헤더 X-Inpaint에 다시 그린 곳의 비율 (사진 전체면 off)
   참고 사진 모드 (/v1/reference, /v1/reference/retry): 얼굴 사진 + 참고 헤어스타일 사진 + 컬러 (API의 straight면 참고 사진 색)
     참고 사진 → SegFormer로 머리·얼굴·턱 아래만 남기기(머리 위·옆 배경은 흰색) → HairFastGAN이 그 머리를 얼굴 사진에 옮김 → 원본과 섞기
   씨앗: 처음 요청(/v1/{연산})은 그리는 모델의 기본 씨앗 그대로 (HairFastGAN 3407, klein PAINT_SEED 기본 0, 스텁 0).
@@ -232,8 +235,8 @@ class Engine:
         """v2: 글자 인코딩 → klein → (HAIRFAST_DIR가 있으면) HairFastGAN → (GPU가 있으면) GPU 자리 나누기.
         GPU 자리를 나눌 때는 두 모델을 불러오는 동안 새로 생긴 GPU 텐서를 모델별로 잡아 둔다 (gpu_slot.capture)"""
         if not s.paste_back:
-            log.info("PASTE_BACK=0: klein이 그린 그림을 그대로 돌려줍니다 (v2 결정: 얼굴·옷·배경도 klein이 다시 그림). "
-                     "바뀐 곳만 원본에 붙이려면 PASTE_BACK=1")
+            log.info("PASTE_BACK=0: klein이 그린 그림을 그대로 돌려줍니다 (v2 결정. PAINT_INPAINT=0이면 얼굴·옷·배경도 klein이 "
+                     "다시 그림). 바뀐 곳만 원본에 붙이려면 PASTE_BACK=1")
         reserve = load_ram_bytes(s)
         self.bank = self._step("글자 인코딩 (Qwen → RAM, 끝나면 Qwen 내림)", lambda: build_bank(
             prompts, s.paint_model, s.prompt_max_tokens, s.text_compute_dtype, s.text_batch,
@@ -593,7 +596,7 @@ class Engine:
                 job = PaintJob(work=work, hairless=hairless, hair=masks.hair, face=masks.face, tags=tags, prompt=prompt,
                                embeds=self.bank.prompt_embeds(i) if real_klein else None,
                                negative=self.bank.negative_embeds() if real_klein else None,
-                               work_key=key, seed=seed)
+                               work_key=key, seed=seed, hole=removed if real_klein else None)
                 swap_ms = self._on_gpu(self.painter)
                 gpu_before = self._gpu_mb()
                 t_paint = time.perf_counter()
@@ -609,8 +612,9 @@ class Engine:
 
     @staticmethod
     def stage_info(st) -> dict:
-        """응답 헤더·로그에 쓰는 값 (Stages·RefStages)"""
-        return {"seg_ms": st.seg_ms, "swap_ms": st.swap_ms, "paint_ms": st.paint_ms, "seed": st.seed, "memory": st.memory}
+        """응답 헤더·로그에 쓰는 값 (Stages·RefStages). repaint: klein 인페인트로 다시 그린 곳의 비율 (사진 전체면 None)"""
+        return {"seg_ms": st.seg_ms, "swap_ms": st.swap_ms, "paint_ms": st.paint_ms, "seed": st.seed, "memory": st.memory,
+                "repaint": st.out.repaint}
 
     def transform(self, image: Image.Image, tags: dict, retry: int | None = None) -> tuple[Image.Image, dict]:
         """BE가 부르는 경로 (/v1/transform: retry=None, 재생성 /v1/transform/retry: retry=횟수): 받은 사진과 같은 크기의 결과"""
@@ -642,6 +646,7 @@ class Engine:
         if klein and i is None:
             raise UnknownCombo(f"염색 글자가 없는 컬러입니다 (PROMPTS_FILE의 colors에 없음): {color}")
         prompt = self.bank.prompts[i].text if i is not None else ""
+        inpaint = klein and painter.inp is not None  # PAINT_INPAINT=1: 선택 모드와 같은 회색 자리만 다시 그린다
         seed = self._seed(painter, retry)
         work, key = self._work(image)
 
@@ -653,10 +658,12 @@ class Engine:
                 hair = float(masks.hair.mean())
                 if real and hair < MIN_HAIR:
                     raise BadPhoto(f"사진에서 머리카락을 찾지 못해 염색할 수 없습니다 (사진의 {hair:.1%}).")
+                hole = self._dye_hole(work, key) if inpaint else None
                 t1 = time.perf_counter()
                 job = PaintJob(work=work, hairless=hairless, hair=masks.hair, face=masks.face, tags={"color": color},
                                prompt=prompt, embeds=self.bank.prompt_embeds(i) if klein else None,
-                               negative=self.bank.negative_embeds() if klein else None, work_key=key, seed=seed)
+                               negative=self.bank.negative_embeds() if klein else None, work_key=key, seed=seed,
+                               hole=hole)
                 swap_ms = self._on_gpu(painter)
                 gpu_before = self._gpu_mb()
                 t_paint = time.perf_counter()
@@ -669,6 +676,18 @@ class Engine:
                 raise
         return Stages(work, masks, hairless, out, final, prompt, seg_ms=round((t1 - t0) * 1000),
                       paint_ms=round((t2 - t_paint) * 1000), seed=seed, swap_ms=swap_ms, memory=memory)
+
+    def _dye_hole(self, work: Image.Image, key: bytes) -> np.ndarray | None:
+        """klein 인페인트 염색의 회색 자리: 선택 모드와 같은 규칙의 지우는 곳 (app/service transform_input의 hole, 얼굴 경계를 씀).
+        얼굴을 못 찾으면 None → 거절하지 않고 사진 전체를 다시 그린다 (예전 방식, A100 인계 v4 2-2). 다른 이유로 회색 자리를
+        만들지 못해도 염색은 예전처럼 되게 사진 전체를 다시 그리고, 이유는 로그에 남긴다. lock 안에서 부른다"""
+        try:
+            return self._segment(work, key, klein_input=True)[2]
+        except BadPhoto as e:
+            log.info("염색: %s → 회색 자리 없이 사진 전체를 다시 그립니다 (X-Inpaint: off)", e)
+        except Exception:
+            log.exception("염색: 회색 자리를 만들지 못해 사진 전체를 다시 그립니다 (X-Inpaint: off)")
+        return None
 
     def dye(self, image: Image.Image, color: str, retry: int | None = None) -> tuple[Image.Image, dict]:
         """염색 모드 (/v1/dye): 머리 모양은 그대로 두고 색만 바꾼 결과 (받은 사진과 같은 크기)"""
