@@ -1,4 +1,4 @@
-# MIRO ML: 머리를 지우고 다시 그리는 헤어스타일 합성 서버
+# MIRO ML: Microsoft Image Restyle Overlay 추론 서버
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.10-EE4C2C?logo=pytorch&logoColor=white)
 ![diffusers](https://img.shields.io/badge/diffusers-0.42-FFD21E)
