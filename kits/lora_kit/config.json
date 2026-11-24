@@ -1,0 +1,27 @@
+{
+  "name": "lora4b",
+  "base": "black-forest-labs/FLUX.2-klein-base-4B",
+  "distilled": "black-forest-labs/FLUX.2-klein-4B",
+  "dtype": "auto",
+  "resolution": 512,
+  "segformer": {"file": "segformer-b5_hairseg_ep15_best.pt", "batch": 16},
+  "text_encoder": {"max_sequence_length": 512, "batch": 16},
+  "lora": {"rank": 128, "alpha": 64, "dropout": 0.0, "targets": "all_block_linears"},
+  "data": {"limit_train": null},
+  "dye": {"share": 0.12, "pairs": 2000, "val_pairs": 100, "candidates": 2600, "val_candidates": 130,
+          "min_iou": 0.90, "top_k": 3, "min_per_color": 60, "region_dilate": 6},
+  "train": {
+    "epochs": 1, "max_steps": null, "batch_size": 1, "grad_accum": 1,
+    "lr": 0.0001, "warmup_steps": 100, "weight_decay": 0.0001, "max_grad_norm": 1.0, "weighting_scheme": "none",
+    "gradient_checkpointing": "auto", "seed": 42, "num_workers": 8,
+    "log_every": 50, "save_every": 2000, "state_every": 1000, "val_every": 2000, "val_style": 48, "val_dye": 16, "nan_patience": 20
+  },
+  "eval": {"every_save": true, "set": "quick", "min_gpu_GiB": 40},
+  "smoke": {
+    "data": {"limit_train": 48},
+    "train": {"max_steps": 12, "save_every": 6, "state_every": 3, "val_every": 6, "val_style": 4, "val_dye": 2, "log_every": 2,
+              "num_workers": 2, "warmup_steps": 2},
+    "eval": {"set": "smoke"}
+  },
+  "setup_smoke": {"train": 64, "val": 16, "dye_candidates": 24, "dye_val_candidates": 8, "dye_pairs": 16, "dye_val_pairs": 4, "dye_min_per_color": 0}
+}

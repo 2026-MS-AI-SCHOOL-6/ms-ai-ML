@@ -1,0 +1,35 @@
+# 팀 conda 환경 ML (Python 3.12, Azure ML 컴퓨팅 인스턴스 T4 GPU)의 패키지 목록 · Blob miro-data/requirements.txt
+#
+# 2_unzip.sh가 Blob의 이 파일을 읽어 설치한다. 고쳐서 Blob에 다시 올리면, 팀원이 다음에 bash 2_unzip.sh 할 때 맞춰 채운다.
+# conda는 Python만 만들고 패키지는 모두 pip로 받는다 (2_unzip.sh가 하는 일과 같음):
+#   conda create -y -n ML -c conda-forge --override-channels python=3.12 pip   # Anaconda 기본 채널은 약관 확인에서 멈춰서 conda-forge만
+#   conda activate ML && pip install -r requirements.txt
+# SAM3 코드(~/sam3, 데이터 담당과 같은 커밋), libGL, Jupyter 커널 "Python (ML · T4)"는 2_unzip.sh가 따로 설치한다.
+
+# PyTorch: CUDA 12.8 빌드 (T4 = sm_75 포함, SAM3 README 기준 버전)
+# --index-url이 아니라 --extra-index-url이어야 한다 (이 파일 전체에 적용돼서, PyPI도 함께 봐야 나머지 패키지를 찾는다)
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.10.0+cu128
+torchvision==0.25.0+cu128
+
+# 배열·이미지 (버전 범위는 SAM3 pyproject.toml과 맞춘다. SAM3는 numpy 2 미만을 요구한다)
+numpy>=1.26,<2
+pillow
+opencv-python
+pycocotools
+matplotlib
+tqdm
+
+# Azure Blob (사진 읽기·결과 저장)
+azure-storage-blob
+azure-identity
+python-dotenv
+
+# 모델 가중치 받기 (Hugging Face, hf 명령 포함)
+huggingface_hub
+
+# Jupyter 커널 등록
+ipykernel
+
+# SAM3 코드가 pkg_resources를 쓰는데 setuptools 82부터 빠졌다 (81.0.0까지 있음)
+setuptools<82
