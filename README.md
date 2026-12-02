@@ -10,13 +10,13 @@
 > 학습 코드: [`kits/`](kits/) (팀 공용 키트 · LoRA 학습 키트)<br>
 > 팀 저장소: [ms-ai-FE](https://github.com/2026-MS-AI-SCHOOL-6/ms-ai-FE) (웹 화면) · [ms-ai-BE](https://github.com/2026-MS-AI-SCHOOL-6/ms-ai-BE) (API · 대기열) · [ms-ai-Learn](https://github.com/2026-MS-AI-SCHOOL-6/ms-ai-Learn/tree/sunyoung) (분할 모델 학습)
 
-> 사진에서 머리카락을 찾아 회색으로 지운 뒤, 한국 미용실 메뉴를 추가로 학습한 이미지 편집 모델로 그 영역을 사용자가 고른 스타일 · 기장 · 컬 · 색대로 다시 그리는 추론 서버를 만들었다. 이 서버는 16GB GPU 한 장에서 세 모델을 돌리면서, 실제 서비스 경로로 약 3분 사이에 몰아 보낸 합성 요청 100건을 모두 정상 처리했다.
+> 사진에서 머리카락을 찾아 회색으로 지운 뒤, 한국 미용실 메뉴를 추가로 학습한 이미지 편집 모델로 그 영역을 사용자가 고른 스타일 · 기장 · 컬 · 색대로 다시 그리는 추론 서버를 만들었다. 이 서버는 생성 모델 둘을 번갈아 올려 16GB GPU 한 장에서 세 모델을 돌리고, 실제 서비스 경로로 약 3분 사이에 몰아 보낸 요청 100건도 Azure Service Bus 대기열을 거쳐 한 건씩 받아 모두 처리했다.
 
 ---
 
 ## 소개
 
-MIRO(Microsoft Image Restyle Overlay)는 사진 한 장으로 헤어스타일과 머리색을 미리 입어 보는 웹 서비스이고, 이 저장소에는 그 서비스에서 합성을 맡는 추론 서버가 들어 있다. 사용자는 얼굴 사진을 올린 뒤 스타일 · 기장 · 컬 · 색을 메뉴에서 고르거나(Selection 모드), 색만 고르거나(Dye 모드), 원하는 머리가 찍힌 사진을 함께 올린다(Reference 모드).
+MIRO(Microsoft Image Restyle Overlay)는 사진 한 장으로 헤어스타일과 머리색을 미리 바꿔 보는 웹 서비스이고, 이 저장소에는 그 서비스에서 합성을 맡는 추론 서버가 들어 있다. 사용자는 얼굴 사진을 올린 뒤 스타일 · 기장 · 컬 · 색을 메뉴에서 고르거나(Selection 모드), 색만 고르거나(Dye 모드), 원하는 머리가 찍힌 사진을 함께 올린다(Reference 모드).
 
 ![세 가지 모드의 입력에서 결과까지](assets/fig1_three_modes_ko.png)
 
@@ -26,19 +26,21 @@ MIRO(Microsoft Image Restyle Overlay)는 사진 한 장으로 헤어스타일과
 
 그래서 머리를 먼저 지운 뒤 메뉴 값대로 다시 그리도록 klein 4B를 추가 학습했고, 세 모델을 T4 한 장에서 돌리는 서버를 만들었다.
 
-- 분할 모델용 1만 장(공개 얼굴 분할 데이터)과 생성 모델용 32,928장(한국 미용 전문가가 스타일 이름을 붙인 K-Hairstyle, 태그를 서비스 메뉴와 같은 단어로 정리)으로 데이터셋 두 개 구축
-- 스크립트 두 개로 Blob 마운트 · 데이터셋 · 개발 환경 · 채점 함수를 한 번에 갖추는 팀 공용 키트 배포
-- 경계까지 평가하는 채점 기준을 먼저 정한 뒤, 팀이 같은 데이터로 학습한 후보 다섯 개 가운데 SegFormer-B5를 분할 모델로 채택
-- 후보를 T4에서 직접 돌려 본 끝에, 프롬프트로 지시할 수 있고 4스텝 만에 생성하는 FLUX.2 klein 4B를 생성 모델로 선택
-- 지운 영역의 모양에서 원래 기장이 드러나지 않도록, 가장 긴 머리가 올 수 있는 범위(최대 헤어 영역)를 누구에게나 같은 모양으로 지우는 마스킹 규칙 설계
-- klein 4B에 LoRA(모델 본체는 그대로 두고 작은 추가 가중치만 학습하는 방법)를 붙여 메뉴의 스타일 이름 학습
-- 손실 가중치는 머리 영역에 가장 크게, 초상권 보호를 위해 블러 처리된 얼굴에는 0으로 두고, 학습 전 모델이 만든 염색 결과를 12% 섞어 염색 성능 유지
-- 메뉴에서 나올 수 있는 프롬프트 1,691개를 시작할 때 미리 인코딩하고, 두 생성 모델의 원본은 RAM에 둔 채 GPU에는 요청에 필요한 모델 하나만 올리도록 서버 구성
-- 사진 전체를 다시 그리면 얼굴과 배경까지 조금씩 바뀌어, 마스킹 영역 밖을 원본으로 고정한 채 그리는 인페인팅으로 변경
-- 머리가 넓게 퍼진 사진에서도 짧은 머리를 그릴 수 있도록, 학습할 때만 다른 사람의 머리 모양을 마스크에 추가로 뚫는 증강(덧뚫기) 도입
-- 세 모드를 섞은 요청 100건을 실제 서비스 경로로 보내 대기열, 모델 스왑, 메모리가 버티는지 확인
+| 구분 | 한 일 |
+|---|---|
+| 데이터셋 | 분할 모델용 1만 장(공개 얼굴 분할 데이터)과 생성 모델용 32,928장(한국 미용 전문가가 스타일 이름을 붙인 K-Hairstyle, 태그를 서비스 메뉴와 같은 단어로 정리)으로 데이터셋 두 개를 만들었다 |
+| 팀 공용 키트 | 스크립트 두 개로 Blob 마운트 · 데이터셋 · 개발 환경 · 채점 함수를 한 번에 갖추는 키트를 팀에 배포했다 |
+| 분할 모델 | 경계까지 평가하는 채점 기준을 먼저 정한 뒤, 팀이 같은 데이터로 학습한 후보 다섯 개 가운데 SegFormer-B5를 골랐다 |
+| 생성 모델 | 후보를 T4에서 직접 돌려 본 끝에, 프롬프트로 지시할 수 있고 4스텝 만에 생성하는 FLUX.2 klein 4B를 골랐다 |
+| 마스킹 규칙 | 지운 영역의 모양에서 원래 기장이 드러나지 않도록, 가장 긴 머리가 올 수 있는 범위(최대 헤어 영역)를 누구에게나 같은 모양으로 지우는 규칙을 만들었다 |
+| LoRA 학습 | klein 4B에 LoRA(모델 본체는 그대로 두고 작은 추가 가중치만 학습하는 방법)를 붙여 메뉴의 스타일 이름을 가르쳤다 |
+| 손실과 염색 | 손실 가중치는 머리 영역에 가장 크게, 초상권 보호를 위해 블러 처리된 얼굴에는 0으로 두고, 학습 전 모델이 만든 염색 결과를 12% 섞어 염색 성능을 유지했다 |
+| GPU 슬롯 | 메뉴에서 나올 수 있는 프롬프트 1,691개를 시작할 때 미리 인코딩하고, 두 생성 모델의 원본은 RAM에 둔 채 GPU에는 요청에 필요한 모델 하나만 올리도록 서버를 구성했다 |
+| 인페인팅 | 증류판으로 사진 전체를 다시 그리면 염색할 때 얼굴이 밝아지고 배경도 조금씩 바뀌어서, 마스킹 영역 밖을 원본으로 고정한 채 그리는 인페인팅으로 바꾸고 VAE 디코딩도 고쳤다 |
+| 덧뚫기 | 머리가 넓게 퍼진 사진에서도 짧은 머리를 그릴 수 있도록, 학습할 때만 다른 사람의 머리 모양을 마스크에 추가로 뚫는 증강을 넣었다 |
+| 부하 시험 | 세 모드를 섞은 요청 100건을 실제 서비스 경로로 보내 대기열, 모델 스왑, 메모리가 버티는지 확인했다 |
 
-T4 한 장으로도 요청 100건을 모두 정상 처리했다. GPU에 생성 모델을 하나만 올리자 요청 중 할당량이 15.16GiB에서 9.36GiB로 줄었고, 모델 스왑에는 한 번에 약 1초가 걸린다. 분할 모델은 시험 1,000장에서 영역과 경계를 함께 평가하는 J&F 점수가 0.8686으로, 학습 없이 쓴 범용 분할 모델(0.777)보다 높다. 생성 모델은 체크포인트 이름을 가린 채 AI 판정자 하나가 결과 이미지만 보고 점수를 매기는 블라인드 평가로 비교했다. 덧뚫기를 넣어 학습한 LoRA는 같은 1만 스텝에서 덧뚫기 없는 LoRA를 170점 만점에 134점 대 108점으로 앞섰고, 서비스에 배포한 체크포인트(1만 8천 스텝)는 141점을 받았다.
+GPU에 생성 모델을 하나만 올리자 요청 중 할당량이 15.16GiB에서 9.36GiB로 줄었고, 모델 스왑에는 한 번에 약 1초가 걸린다. 부하 시험에서 몰아 보낸 요청 100건은 Azure Service Bus 대기열에 쌓였다가 접수한 순서대로 이 서버에 들어와 하나도 빠짐없이 처리됐다. 그동안 서버는 생성 모델을 42번 스왑했다. 분할 모델은 시험 1,000장에서 영역과 경계를 함께 평가하는 J&F 점수가 0.8686으로, 학습 없이 쓴 범용 분할 모델(0.777)보다 높다. 생성 모델은 체크포인트 이름을 가린 채 AI 판정자 하나가 결과 이미지만 보고 점수를 매기는 블라인드 평가로 비교했다. 덧뚫기를 넣어 학습한 LoRA는 같은 1만 스텝에서 덧뚫기 없는 LoRA를 170점 만점에 134점 대 108점으로 앞섰고, 서비스에 배포한 체크포인트(1만 8천 스텝)는 141점을 받았다.
 
 마스킹한 사진을 복원하도록 학습시키면 모델은 프롬프트보다 입력에 남은 단서를 먼저 배운다. 이 프로젝트에서는 마스크의 모양이 그 단서였다. 서비스 입력은 그대로 두고 학습 입력에서만 이 단서를 믿을 수 없게 만들자, 모델은 머리가 넓은 사진에서도 프롬프트대로 머리를 줄여 그렸다. 서버 쪽에서는 한 요청에서 함께 쓰이지 않는 모델끼리 GPU 슬롯 하나를 번갈아 쓰게 하는 것만으로 16GB GPU 한 장에서 세 모델을 돌릴 수 있었고, 메뉴가 고정되어 있어 프롬프트를 미리 계산해 둘 수 있었던 점도 도움이 됐다.
 
@@ -355,7 +357,9 @@ klein 4B는 학습 전에도 염색을 잘한다. 평가 세트의 염색 요청
 | 염색 학습 쌍 | 스텝의 12% | 덧뚫기 | 사진마다 3개 |
 | 정밀도 | bf16 | 장비 | A100 80GB |
 
-학습은 50스텝으로 생성하는 기본판에서 하고, 서비스에서는 같은 LoRA를 4스텝으로 생성하는 증류판에 붙여 쓴다. 모델을 만든 Black Forest Labs도 기본판에서 학습해 증류판에 붙여 쓰는 방법을 안내한다[14][15]. 2차 학습과는 덧뚫기와 2만 스텝 이후의 학습률만 다르다. 학습 코드는 [`kits/lora_kit/`](kits/lora_kit/)에 있다.
+2차 학습과는 덧뚫기와 2만 스텝 이후의 학습률만 다르다. 학습 코드는 [`kits/lora_kit/`](kits/lora_kit/)에 있다.
+
+학습은 기본판에서 하고, 서비스에서는 생성 시간 때문에 같은 LoRA 파일을 증류판에 붙여 쓴다. 기본판은 50스텝을 돌면서 스텝마다 CFG(classifier-free guidance)로 프롬프트를 넣은 계산과 뺀 계산을 함께 해서, 한 장에 모델 계산이 100번 필요하다. 증류판은 CFG를 쓰지 않고 4스텝에 끝나 4번이면 된다. T4에서 512px 한 장을 그리는 데 증류판은 3.97초가 걸렸고, 기본판은 약 90초가 걸릴 것으로 추정했다. 모델을 만든 Black Forest Labs도 기본판에서 학습해 증류판에 붙여 쓰는 방법을 안내한다[14][15].
 
 체크포인트는 2,000스텝마다 저장했고, 손실이 아니라 서비스와 같은 조건(증류판 4스텝, fp16)으로 생성한 결과 이미지를 보고 골랐다. 검증 손실은 학습이 끝날 때 가장 낮았지만(18k 0.4958, 마지막 0.4903), 결과 이미지로 매긴 순위는 달랐다. 고르는 기준은 다음 두 가지다.
 
@@ -407,7 +411,7 @@ BE 워커가 사진과 메뉴 값을 multipart로 보내면 서버는 메뉴 값
 
 처음에는 서버가 klein 4B의 결과인 512×512 이미지를 그대로 돌려주었다(전체 리페인팅). klein 4B는 프롬프트에 따라 사진 전체를 다시 생성하는 편집 모델이어서, 마스킹하지 않은 얼굴과 옷, 배경도 조금씩 달라진다. 그중에서도 염색할 때 얼굴이 밝아지는 현상이 가장 눈에 띄었다. 첫 서비스 체크포인트(2차 학습 10k)로 예시 사진 8장에 다섯 가지 색을 요청했더니, 40장 가운데 37장에서 얼굴이 눈에 띄게 밝아졌다(원본과의 밝기 차 ΔL > 2).
 
-먼저 LoRA 때문인지 확인했다. 6명의 사진에 두 가지 색을 요청해 보니 LoRA를 뺀 증류판도 12장 모두 얼굴이 밝아졌고, 같은 LoRA를 붙인 기본판(50스텝)은 12장 가운데 1장만 밝아졌다. LoRA가 아니라 4스텝으로 생성하는 증류판이 얼굴을 밝게 그린다는 뜻이다. 하지만 기본판은 A100에서도 한 장에 13.2초가 걸려(증류판 0.74초) 서비스에 쓸 수 없으므로, 증류판을 쓰면서 얼굴이 밝아지는 것만 막아야 했다.
+먼저 LoRA 때문인지 확인했다. 6명의 사진에 두 가지 색을 요청해 보니 LoRA를 뺀 증류판도 12장 모두 얼굴이 밝아졌고, 같은 LoRA를 붙인 기본판(50스텝)은 12장 가운데 1장만 밝아졌다. 원인은 LoRA가 아니라 4스텝 증류판에 있었다. 그렇다고 기본판으로 바꿀 수는 없었다. 기본판은 A100에서도 한 장에 13.2초가 걸리고(증류판 0.74초), 서비스의 T4에서는 약 90초가 걸릴 것으로 추정된다. 그래서 증류판을 그대로 쓰면서 얼굴이 밝아지는 것만 막기로 했다.
 
 원인을 추적하다가 생성의 마지막 단계인 VAE 디코더에서 문제를 하나 더 찾았다. 얼굴 부분의 latent(모델이 다루는 압축된 이미지 표현)를 원본 값으로 고정해도, 이미지로 복원하면 그 부분이 여전히 밝았다. VAE 디코더에는 정규화 층(GroupNorm)이 30개 있고, 이 층들은 이미지 전체의 평균과 분산으로 값을 맞춘다. 그래서 머리가 금발로 바뀌면 통계가 달라져, 손대지 않은 얼굴까지 밝게 복원된다. 이 문제는 디코딩을 두 번 하는 방법으로 고쳤다. 먼저 평소처럼 디코딩한 이미지에서 새 머리를 찾고, 새 머리 영역에는 그 이미지의 통계를, 나머지에는 원본 사진의 통계를 적용해 다시 디코딩한다. 전체를 원본 통계로 디코딩하면 금발이 허옇게 바랬고, 다시 그린 영역 전체에 새 통계를 쓰면 이마에 밝기 경계가 생겼기 때문에, 새 머리 영역에만 새 통계를 쓰는 방식을 택했다.
 
@@ -557,7 +561,7 @@ Selection → 재생성 → Dye → Reference → 재생성 → Dye → Selectio
 
 ### 8.5 정리
 
-메모리 16GB인 T4 한 장으로 세 모드를 섞은 요청 100건을 하나도 놓치지 않고 처리했다. 세 모델을 모두 올리면 15.16GiB까지 할당되던 GPU 메모리는 생성 모델을 하나만 올리자 9.36GiB로 줄었다. T4의 한도까지 남는 메모리는 0.40GiB에서 6.20GiB로 늘었고, 그 대가로 모드가 바뀔 때 1초가 더 걸린다.
+세 모델을 모두 올리면 15.16GiB까지 할당되던 GPU 메모리는 생성 모델을 하나만 올리자 9.36GiB로 줄었다. T4의 한도까지 남는 메모리는 0.40GiB에서 6.20GiB로 늘었고, 그 대가로 모드가 바뀔 때 1초가 더 걸린다. 세 모드를 섞은 요청 100건을 몰아 보내도, 요청은 대기열에 쌓였다가 순서대로 이 서버에 들어와 하나도 빠짐없이 처리됐다.
 
 생성 모델은 입력에 남은 단서를 측정해서 줄일 때마다 나아졌다. 마스크 모양에서 기장이 드러나던 1차 학습은 머리를 줄이지 못했고(0/12), 누구에게나 같은 영역을 지운 2차 학습은 줄일 수 있었다(11/12). 덧뚫기를 추가한 3차 학습은 같은 10k 스텝에서 블라인드 평가가 108점에서 134점으로 올랐고, 어려운 사진에서도 기장을 맞히기 시작했다(88가지 가운데 36개 → 66개). 이렇게 비교해 고른 18k 체크포인트(141점, 76개)를 서비스에 배포했다.
 
@@ -627,7 +631,7 @@ Selection → 재생성 → Dye → Reference → 재생성 → Dye → Selectio
 | 11-15 | 텍스트 인코더(약 8GB)까지 올리면 세 모델이 T4에 들어가지 않는다 | 인코더를 빼고도 요청 중 15.28GiB / 15.56GiB | 프롬프트 임베딩을 미리 계산해 텍스트 인코더를 GPU에서 제외 |
 | 11-16 | 9B는 8비트로만 T4에 올라가고 세 모델을 함께 두기에 여유가 없었다 | 768px 한 장: 9B 18.4초 · 4B 9.4초 | 생성 모델을 4B로 변경 |
 | 11-16 | 실제 T4에서 Selection 다음의 Reference 요청이 VRAM 부족으로 실패했다 | 세 모델을 모두 올리면 할당 15.16GiB | 두 생성 모델이 GPU 슬롯 하나를 번갈아 사용 |
-| 11-17 | 염색하면 얼굴이 밝아졌고(40장 가운데 37장), 옷과 배경도 달라졌다 | LoRA 없는 증류판도 밝아짐 · 고정한 영역도 밝아짐 → VAE 디코더의 GroupNorm 통계 | 인페인팅 + 새 머리 영역만 새 통계로 디코딩 |
+| 11-17 | 염색하면 얼굴이 밝아졌고(40장 가운데 37장), 옷과 배경도 달라졌다 | LoRA 없는 증류판도 밝아짐 · 기본판은 밝아지지 않지만 T4에서 약 90초(추정) · 고정한 영역도 밝아짐 → VAE 디코더의 GroupNorm 통계 | 증류판은 그대로 두고 인페인팅 + 새 머리 영역만 새 통계로 디코딩 |
 | 11-17 | 2차 학습을 학습률을 낮춰 끝까지 이어 가자 검증 손실은 가장 낮아졌지만 머리를 줄이지 못했다 | 2차 10k → 이어 간 마지막: 검증 손실 0.5020 → 0.4894, 줄이기 11/12 → 5/12 | 체크포인트를 손실이 아니라 결과 이미지로 선택 |
 | 11-17 | 어려운 사진에서 88가지 가운데 20~36개만 기장이 맞았다 | 최대 헤어 영역 밖으로 나온 회색에서 윤곽이 드러남 (마스크 모양으로 기장을 맞히는 비율 53.3%) | 서비스 입력은 그대로 두고 학습에만 덧뚫기 적용 |
 | 11-18 | 3차 학습(덧뚫기)의 체크포인트 15개 가운데 무엇을 쓸지 정해야 했다 | 블라인드 평가 141/170, 어려운 사진 76/88 | 18k 체크포인트를 선택해 서비스에 배포 |
@@ -822,7 +826,7 @@ python tools/check_memory.py --server http://localhost:8001 \
 > Training code: [`kits/`](kits/) (the shared team kit and the LoRA training kit)<br>
 > Team repositories: [ms-ai-FE](https://github.com/2026-MS-AI-SCHOOL-6/ms-ai-FE) (web app) · [ms-ai-BE](https://github.com/2026-MS-AI-SCHOOL-6/ms-ai-BE) (API · queue) · [ms-ai-Learn](https://github.com/2026-MS-AI-SCHOOL-6/ms-ai-Learn/tree/sunyoung) (segmentation training)
 
-> We built an inference server that finds the hair in a photo, erases it to gray, and has an image-editing model additionally trained on Korean salon menus repaint that area in the style, length, curl and color the user picked. The server runs three models on a single 16 GB GPU and still completed all 100 synthesis requests sent within about 3 minutes through the real service path.
+> We built an inference server that finds the hair in a photo, erases it to gray, and has an image-editing model additionally trained on Korean salon menus repaint that area in the style, length, curl and color the user picked. The server runs three models on a single 16 GB GPU by loading its two generative models in turn, and it completed all 100 requests sent within about 3 minutes through the real service path, taking them one at a time through an Azure Service Bus queue.
 
 ## Introduction
 
@@ -836,19 +840,21 @@ Hair in a photo is usually changed in one of three ways: inpainting, which masks
 
 So we chose to erase the hair first, trained klein 4B further to repaint the erased area according to the menu values, and built a server that runs the three models on one T4.
 
-- Built two datasets: 10,000 photos for the segmentation model (public face-parsing data) and 32,928 for the generative model (K-Hairstyle, whose style names were assigned by Korean hair professionals, with the tags changed to the same terms as the service menu)
-- Distributed a shared team kit that sets up the Blob mount, the dataset, the development environment and the scoring function at once with two scripts
-- Defined a scoring rule that also evaluates the boundary first, then adopted SegFormer-B5 as the segmentation model out of five candidates the team trained on the same data
-- Chose FLUX.2 klein 4B, which takes a prompt and generates in four steps, as the generative model after running the candidates on the T4 itself
-- Designed a masking rule that erases the range where the longest hair could be (the maximum hair region) in the same shape for everyone, so that the shape of the erased area does not give away the original length
-- Taught klein 4B the style names on the menu with a LoRA (a method that leaves the model body untouched and trains only small additional weights)
-- Weighted the loss most on the hair region and zero on faces blurred to protect portrait rights, and kept the dyeing ability by filling 12% of the training steps with dye results the model made before training
-- Set up the server to encode, once at start-up, all 1,691 prompts the menu can produce, and to keep the originals of both generative models in RAM while loading only the one a request needs onto the GPU
-- Switched to inpainting, which paints while everything outside the masked area is locked to the original, because repainting the whole photo also changed the face and background a little
-- Added an augmentation used only in training (distractor holes), which punches other people's hair shapes into the mask as well, so that short hair can be painted even on photos where the hair spreads wide
-- Sent 100 requests mixing the three modes through the real service path to check that the queue, the model swaps and the memory hold up
+| Area | What we did |
+|---|---|
+| Datasets | Built two datasets: 10,000 photos for the segmentation model (public face-parsing data) and 32,928 for the generative model (K-Hairstyle, whose style names were assigned by Korean hair professionals, with the tags changed to the same terms as the service menu) |
+| Team kit | Distributed a shared team kit that sets up the Blob mount, the dataset, the development environment and the scoring function at once with two scripts |
+| Segmentation model | Defined a scoring rule that also evaluates the boundary first, then adopted SegFormer-B5 out of five candidates the team trained on the same data |
+| Generative model | Chose FLUX.2 klein 4B, which takes a prompt and generates in four steps, after running the candidates on the T4 itself |
+| Masking rule | Designed a rule that erases the range where the longest hair could be (the maximum hair region) in the same shape for everyone, so that the shape of the erased area does not give away the original length |
+| LoRA training | Taught klein 4B the style names on the menu with a LoRA (a method that leaves the model body untouched and trains only small additional weights) |
+| Loss and dyeing | Weighted the loss most on the hair region and zero on faces blurred to protect portrait rights, and kept the dyeing ability by filling 12% of the training steps with dye results the model made before training |
+| GPU slot | Set up the server to encode, once at start-up, all 1,691 prompts the menu can produce, and to keep the originals of both generative models in RAM while loading only the one a request needs onto the GPU |
+| Inpainting | Switched to inpainting, which paints while everything outside the masked area is locked to the original, and fixed the VAE decoding, because repainting the whole photo with the distilled model brightened the face when dyeing and also changed the background a little |
+| Distractor holes | Added an augmentation used only in training, which punches other people's hair shapes into the mask as well, so that short hair can be painted even on photos where the hair spreads wide |
+| Load test | Sent 100 requests mixing the three modes through the real service path to check that the queue, the model swaps and the memory hold up |
 
-A single T4 handled all 100 requests. With only one generative model on the GPU, the allocation during a request went from 15.16 GiB down to 9.36 GiB, and each model swap took about one second. The segmentation model scored 0.8686 on the 1,000 test photos in J&F, which evaluates region and boundary together, ahead of a general-purpose segmentation model used without training (0.777). The generative model was compared by blind evaluation, where a single AI judge scores result images with the checkpoint names hidden. The LoRA trained with distractor holes beat the LoRA without them at the same 10,000 steps by 134 to 108 out of 170, and the checkpoint deployed to the service (18,000 steps) scored 141.
+With only one generative model on the GPU, the allocation during a request went from 15.16 GiB down to 9.36 GiB, and each model swap took about one second. In the load test, the 100 requests sent in a burst piled up in an Azure Service Bus queue and reached this server in the order they were accepted; none was lost, and the generative models were swapped 42 times along the way. The segmentation model scored 0.8686 on the 1,000 test photos in J&F, which evaluates region and boundary together, ahead of a general-purpose segmentation model used without training (0.777). The generative model was compared by blind evaluation, where a single AI judge scores result images with the checkpoint names hidden. The LoRA trained with distractor holes beat the LoRA without them at the same 10,000 steps by 134 to 108 out of 170, and the checkpoint deployed to the service (18,000 steps) scored 141.
 
 When a model is trained to restore a masked photo, it learns the cues left in the input before it learns the prompt. In this project that cue was the shape of the mask. Once that cue was made unreliable in the training input only, with the service input left unchanged, the model shortened the hair as the prompt asked even on photos with wide hair. On the server side, letting models that are never used in the same request take turns in one GPU slot was enough to run three models on one 16 GB GPU. It also helped that the menu is fixed, so the prompts could be computed ahead of time.
 
@@ -1153,7 +1159,9 @@ This table uses a different sample and metric from the table in Section 5.2 (3,0
 | Dye training pairs | 12% of the steps | Distractor holes | 3 per photo |
 | Precision | bf16 | Hardware | A100 80 GB |
 
-Training runs on the base model, which generates in 50 steps, and the service attaches the same LoRA to the distilled model, which generates in 4 steps. Black Forest Labs, who made the model, also describe training on the base model and attaching the LoRA to the distilled model [14][15]. Run 3 differs from run 2 only in the distractor holes and the learning rate after step 20,000. The training code is in [`kits/lora_kit/`](kits/lora_kit/).
+Run 3 differs from run 2 only in the distractor holes and the learning rate after step 20,000. The training code is in [`kits/lora_kit/`](kits/lora_kit/).
+
+Training runs on the base model, and because of generation time the service attaches the same LoRA file to the distilled model. The base model runs 50 steps and uses CFG (classifier-free guidance), computing with and without the prompt at every step, so one image takes 100 model passes. The distilled model uses no CFG and finishes in 4 steps, so 4 passes are enough. On the T4 the distilled model drew a 512 px image in 3.97 s, and the base model was estimated to take about 90 s. Black Forest Labs, who made the model, also describe training on the base model and attaching the LoRA to the distilled model [14][15].
 
 A checkpoint was saved every 2,000 steps and chosen by result images generated under service conditions (distilled model, 4 steps, fp16), not by the loss. The validation loss was lowest at the end of training (0.4958 at 18k, 0.4903 at the end), but the ranking by result images was different. Two criteria were used.
 
@@ -1203,7 +1211,7 @@ The 15.16 GiB with all three loaded is what PyTorch allocated; with the 0.12 GiB
 
 At first the server returned the 512×512 image generated by klein 4B as it was (repainting the whole photo). klein 4B is an editing model that regenerates the whole photo according to the prompt, so the unmasked face, clothes and background also change a little. The most noticeable problem was that the face got brighter when hair was dyed. With the first service checkpoint (run 2, 10k), five colors were requested on 8 example photos, and in 37 of the 40 images the face was visibly brighter (lightness difference from the original ΔL > 2).
 
-The first check was whether the LoRA caused it. With two colors requested on 6 people, the distilled model without the LoRA also brightened the face in all 12 images, while the base model (50 steps) with the same LoRA brightened only 1 of 12. That means it is the distilled model, which generates in 4 steps, that paints the face brighter, not the LoRA. The base model, however, takes 13.2 s per image even on the A100 (0.74 s for the distilled model) and cannot be used for the service, so the distilled model had to stay and only the brightening had to be stopped.
+The first check was whether the LoRA caused it. With two colors requested on 6 people, the distilled model without the LoRA also brightened the face in all 12 images, while the base model (50 steps) with the same LoRA brightened only 1 of 12. The cause lay not in the LoRA but in the 4-step distilled model. Switching to the base model was not an option, though: it takes 13.2 s per image even on the A100 (0.74 s for the distilled model) and is estimated to take about 90 s on the service's T4. So the distilled model stayed, and only the brightening had to be stopped.
 
 While tracing the cause, one more problem was found in the VAE decoder, the last stage of generation. Even when the latents (the compressed image representation the model works on) of the face were locked to the original values, that part was still brighter once decoded into an image. The VAE decoder has 30 normalization layers (GroupNorm), and they scale values by the mean and variance of the whole image. So when the hair turns blonde the statistics shift, and even the untouched face is decoded brighter. This was fixed by decoding twice. The first, ordinary decode is used to find the new hair, and the second decode applies that image's statistics to the new hair region and the original photo's statistics to the rest. Decoding everything with the original statistics washed blonde out, and using the new statistics over the whole repainted area left a brightness border on the forehead, so the new statistics are used for the new hair region only.
 
@@ -1351,7 +1359,7 @@ Both runs finished with nothing rejected, failed or timed out, and a request wai
 
 ### 8.5 Summary
 
-A single T4 with 16 GB of memory handled 100 requests mixing the three modes without losing one. GPU memory that was allocated up to 15.16 GiB with all three models loaded dropped to 9.36 GiB with only one generative model on the GPU. The memory left to the T4's limit grew from 0.40 GiB to 6.20 GiB, at the cost of one more second whenever the mode changes.
+GPU memory that was allocated up to 15.16 GiB with all three models loaded dropped to 9.36 GiB with only one generative model on the GPU. The memory left to the T4's limit grew from 0.40 GiB to 6.20 GiB, at the cost of one more second whenever the mode changes. When 100 requests mixing the three modes were sent in a burst, they waited in the queue, came into this server in order, and none was lost.
 
 The generative model improved each time the cues left in its input were measured and reduced. Run 1, where the mask shape revealed the length, could not shorten hair (0/12), and run 2, which erased the same region for everyone, could (11/12). Run 3, with distractor holes added, raised the blind evaluation from 108 to 134 at the same 10k steps and began to get the length right on the hard photo as well (36 → 66 of 88). The 18k checkpoint chosen from this comparison (141 points, 76 of 88) was deployed to the service.
 
@@ -1417,7 +1425,7 @@ Most of the design was settled after trying something and seeing it fail. In dat
 | 11-15 | With the text encoder (about 8 GB) loaded as well, the three models do not fit on the T4 | even without the encoder, 15.28 GiB of 15.56 GiB during a request | precompute the prompt embeddings and keep the text encoder off the GPU |
 | 11-16 | 9B fit on the T4 only in 8 bits and left no room for three models together | one 768 px image: 9B 18.4 s · 4B 9.4 s | switch the generative model to 4B |
 | 11-16 | On the real T4 a Reference request after a Selection request failed because the GPU ran out of memory | 15.16 GiB allocated with all three resident | the two generative models take turns in one GPU slot |
-| 11-17 | Dyeing brightened the face (37 of 40 images), and clothes and background changed too | the distilled model brightens even without the LoRA · the locked area got brighter too → GroupNorm statistics of the VAE decoder | inpainting + decode the new hair region with new statistics |
+| 11-17 | Dyeing brightened the face (37 of 40 images), and clothes and background changed too | the distilled model brightens even without the LoRA · the base model does not brighten but would take about 90 s on the T4 (estimate) · the locked area got brighter too → GroupNorm statistics of the VAE decoder | kept the distilled model; inpainting + decode the new hair region with new statistics |
 | 11-17 | Continuing run 2 to the end with a lowered learning rate gave the lowest validation loss but could not shorten hair | run 2 10k → continued to the end: validation loss 0.5020 → 0.4894, shortening 11/12 → 5/12 | choose checkpoints by result images, not by the loss |
 | 11-17 | On the hard photo only 20–36 of 88 lengths were right | the gray outside the maximum hair region reveals the outline (length recovered from the mask shape 53.3%) | leave the service input alone and apply distractor holes in training only |
 | 11-18 | One of the 15 checkpoints of run 3 (distractor holes) had to be chosen | blind evaluation 141/170, hard photo 76/88 | choose the 18k checkpoint and deploy it to the service |
